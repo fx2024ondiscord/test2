@@ -1,8 +1,3 @@
--- AXION MOSS FIX V2
--- H / G / Shift+H: Moss
--- F: Dribble | K: Menu | 9: Inspect | 8: Clear
--- B: Fast Touch | U: Controlled Touch | 5: Juggle | N: Finish
-
 if not game:IsLoaded() then game.Loaded:Wait() end
 
 local Players = game:GetService("Players")
@@ -11,2733 +6,1204 @@ local Run = game:GetService("RunService")
 local Input = game:GetService("UserInputService")
 local World = game:GetService("Workspace")
 local Http = game:GetService("HttpService")
+local ContextAction = game:GetService("ContextActionService")
 
 local player = Players.LocalPlayer
 assert(player, "Run this on the client")
 
 local env = type(getgenv) == "function" and getgenv() or _G
 
-if type(env.AXION_SMART_TOUCH_CLEANUP) == "function" then
-    pcall(env.AXION_SMART_TOUCH_CLEANUP)
+local function purgeExisting()
+	if type(env.AXION_SMART_TOUCH_CLEANUP) == "function" then
+		pcall(env.AXION_SMART_TOUCH_CLEANUP)
+	end
+	env.AXION_SMART_TOUCH_CLEANUP = nil
+
+	local gui = player:FindFirstChild("PlayerGui")
+	if gui then
+		for _, child in ipairs(gui:GetChildren()) do
+			if child.Name == "AXION_SmartTouch" then
+				pcall(function() child:Destroy() end)
+			end
+		end
+	end
+
+	local names = {
+		AXION_MossCircle = true,
+		AXION_MossRing = true,
+		AXION_MossSphere = true,
+		AXION_OrangeBox = true,
+		AXION_BallHitbox = true,
+		AXION_GoalieHB = true,
+		AXION_Shield = true,
+	}
+	for _, desc in ipairs(World:GetDescendants()) do
+		if names[desc.Name] then
+			pcall(function() desc:Destroy() end)
+		end
+	end
+
+	pcall(function() ContextAction:UnbindAction("AXION_MossFixV2") end)
 end
 
+purgeExisting()
+
+local ORANGE = Color3.fromRGB(255, 145, 35)
+local BLUE = Color3.fromRGB(45, 145, 255)
+
 local C = {
-    Dribble = false,
-    Moss = false,
-    AutoTouch = false,
-    Walk = false,
-    Avoid = true,
-    Reach = true,
-    ReachSize = 4.2,
-    Shield = true,
-    Preview = true,
-    MossRange = 6.5,
-    MossHeight = 0,
-    Trick = "SMART",
-    Juggle = false,
-    Air = false,
-    Ring = true,
-    Style = "LOW",
-    Mode = "SMART",
-    Chase = 24,
-    DribbleKey = Enum.KeyCode.F,
+	Dribble = true,
+	Moss = false,
+	GoalieHB = false,
+	Avoid = true,
+	Reach = true,
+	ReachSize = 4.2,
+	Shield = true,
+	Preview = true,
+	MossRange = 6.5,
+	MossHeight = 0,
+	MossChargeTime = 0.13,
+	Trick = "SMART",
+	Juggle = false,
+	Air = false,
+	GroundOnly = true,
+	Ring = true,
+	Style = "LOW",
+	Mode = "QUICK",
+	Chase = 64,
+	DribbleKey = Enum.KeyCode.F,
 }
 
 local S = {
-    alive = true,
-    connections = {},
-    uiConnections = {},
-    generation = 0,
-    focused = true,
-    spawnReady = false,
-    spawnAt = 0,
-    balls = {},
-    enemies = {},
-    history = {},
-    lastKick = -100,
-    nextKick = 0,
-    pending = false,
-    requests = 0,
-    stalls = 0,
-    ping = 0.05,
-    nextPing = 0,
-    nextWorld = 0,
-    nextEnemies = 0,
-    nextBalls = 0,
-    nextControl = 0,
-    nextHud = 0,
-    nextPlan = 0,
-    drive = Vector3.zero,
-    driving = false,
-    manualUntil = 0,
-    manualDown = false,
-    touchAt = -100,
-    lastTrick = -100,
-    phase = "IDLE",
-    phaseAt = 0,
-    message = "Ready",
-    pressure = math.huge,
-    mossKeys = {},
-    toggleCount = 0,
-    inputText = "INPUT READY • press H / G, or click MOSS",
-    angles = {
-        0, 25, -25, 50, -50, 80, -80,
-        115, -115, 155, -155, 180,
-    },
+	alive = true,
+	connections = {},
+	uiConnections = {},
+	balls = {},
+	enemies = {},
+	history = {},
+	mossKeys = {},
+	goalieKeys = {},
+	mossBallLock = {},
+	mossCharge = {},
+	animCache = {},
+	activeChargeTrack = nil,
+	lastKick = -100,
+	nextKick = 0,
+	lastAnim = -100,
+	lastTrick = -100,
+	lastScoredAt = -100,
+	goalHoldUntil = 0,
+	requests = 0,
+	ping = 0.05,
+	nextPing = 0,
+	nextWorld = 0,
+	nextEnemies = 0,
+	nextBalls = 0,
+	nextControl = 0,
+	nextHud = 0,
+	nextPlan = 0,
+	nextStop = 0,
+	nextWeave = 0,
+	nextGkSave = 0,
+	weaveDir = 1,
+	drive = Vector3.zero,
+	driving = false,
+	manualDown = false,
+	manualUntil = 0,
+	touchAt = -100,
+	message = "Ready",
+	pressure = math.huge,
+	toggleCount = 0,
+	inputText = "H Moss • G GoalieHB • T Stop",
+	goalieCurrentScale = 1,
+	angles = { 0, 25, -25, 50, -50, 80, -80, 115, -115, 155, -155, 180 },
 }
 
 local F = {}
-
 local configKeys = {
-    "Walk", "Avoid", "Reach", "ReachSize", "Shield", "Preview",
-    "MossRange", "MossHeight", "Trick", "Air", "Ring", "Style",
-    "DribbleKey",
+	"Avoid", "Reach", "ReachSize", "Shield", "Preview", "GoalieHB",
+	"MossRange", "MossHeight", "MossChargeTime", "Trick", "Air", "GroundOnly", "Ring", "Style",
+	"DribbleKey",
 }
-
 local fileName = "AXION_Classic_Config.json"
 
 pcall(function()
-    local data = env.AXION_ADVANCED_OPTIONS
-
-    if type(isfile) == "function"
-        and type(readfile) == "function"
-        and isfile(fileName) then
-        data = Http:JSONDecode(readfile(fileName))
-    end
-
-    if type(data) ~= "table"
-        and type(isfile) == "function"
-        and type(readfile) == "function"
-        and isfile("AXION_SmartTouch_V3_Config.json") then
-
-        local old = Http:JSONDecode(
-            readfile("AXION_SmartTouch_V3_Config.json")
-        )
-
-        data = {}
-
-        local names = {
-            Walk = "AutoWalk",
-            Avoid = "AvoidPlayers",
-            Shield = "SafeReach",
-            MossHeight = "MossShotHeight",
-            Air = "AirAssist",
-            Trick = "TrickMode",
-            Style = "MossStyle",
-            Ring = "MossRing",
-        }
-
-        for _, key in ipairs(configKeys) do
-            data[key] = old[names[key] or key]
-        end
-    end
-
-    if type(data) ~= "table" then return end
-
-    if type(data.DribbleKey) == "string" then
-        local reserved = {
-            G = true, H = true, K = true,
-            B = true, U = true, N = true,
-            Five = true, Nine = true, Eight = true,
-            Unknown = true, Escape = true,
-            W = true, A = true, S = true, D = true,
-            Up = true, Down = true, Left = true, Right = true,
-            Space = true, KeypadFive = true,
-            KeypadNine = true, KeypadEight = true,
-            Minus = true, Equals = true,
-            KeypadMinus = true, KeypadPlus = true,
-        }
-
-        local ok, key = pcall(function()
-            return Enum.KeyCode[data.DribbleKey]
-        end)
-
-        if ok and key and not reserved[data.DribbleKey] then
-            C.DribbleKey = key
-        end
-    end
-
-    for _, key in ipairs(configKeys) do
-        local value = data[key]
-
-        if type(value) == type(C[key])
-            and (
-                type(value) ~= "number"
-                or (value == value and math.abs(value) < math.huge)
-            ) then
-            C[key] = value
-        end
-    end
+	local data = env.AXION_ADVANCED_OPTIONS
+	if type(isfile) == "function" and type(readfile) == "function" and isfile(fileName) then
+		data = Http:JSONDecode(readfile(fileName))
+	end
+	if type(data) ~= "table" then return end
+	if type(data.DribbleKey) == "string" then
+		local reserved = { G = true, H = true, K = true, T = true, B = true, U = true, Unknown = true, Escape = true }
+		local ok, key = pcall(function() return Enum.KeyCode[data.DribbleKey] end)
+		if ok and key and not reserved[data.DribbleKey] then C.DribbleKey = key end
+	end
+	for _, key in ipairs(configKeys) do
+		local v = data[key]
+		if type(v) == type(C[key]) and (type(v) ~= "number" or (v == v and math.abs(v) < math.huge)) then
+			C[key] = v
+		end
+	end
 end)
 
 C.ReachSize = math.clamp(C.ReachSize, 1, 10)
-C.MossRange = math.clamp(C.MossRange, 2, 18)
+C.MossRange = math.clamp(C.MossRange, 2, 24)
 C.MossHeight = math.clamp(C.MossHeight, 0, 7.5)
-C.Walk = false
+C.MossChargeTime = math.clamp(C.MossChargeTime, 0.05, 0.45)
 
-if C.Style ~= "LOW"
-    and C.Style ~= "SMART"
-    and C.Style ~= "HIGH"
-    and C.Style ~= "CUSTOM" then
-    C.Style = "LOW"
+function F.connect(signal, cb)
+	local c = signal:Connect(cb)
+	table.insert(S.connections, c)
+	return c
 end
 
-if C.Trick ~= "SMART"
-    and C.Trick ~= "ALWAYS"
-    and C.Trick ~= "OFF" then
-    C.Trick = "SMART"
-end
+function F.flat(v) return Vector3.new(v.X, 0, v.Z) end
+function F.unit(v) return v.Magnitude > 0.001 and v.Unit or Vector3.zero end
+function F.limit(v, m) return v.Magnitude > m and v.Unit * m or v end
+function F.message(t) S.message = t end
 
-function F.connect(signal, callback)
-    local connection = signal:Connect(callback)
-    table.insert(S.connections, connection)
-    return connection
-end
-
-function F.flat(v)
-    return Vector3.new(v.X, 0, v.Z)
-end
-
-function F.unit(v)
-    return v.Magnitude > 0.001 and v.Unit or Vector3.zero
-end
-
-function F.limit(v, maximum)
-    return v.Magnitude > maximum and v.Unit * maximum or v
+-- Safe yaw-only turn: never overwrites root.Position so kick/charge never teleports
+function F.faceFlat(worldPos, alpha)
+	if not S.root then return end
+	local rPos = S.root.Position
+	local flatDir = F.flat(worldPos - rPos)
+	if flatDir.Magnitude < 0.05 then return end
+	local targetYaw = CFrame.lookAt(rPos, rPos + flatDir).Rotation
+	local currentYaw = S.root.CFrame.Rotation
+	local blended = alpha and currentYaw:Lerp(targetYaw, math.clamp(alpha, 0, 1)) or targetYaw
+	pcall(function()
+		S.root.CFrame = CFrame.new(rPos) * blended
+	end)
 end
 
 function F.stop(force)
-    local was = S.driving
-    S.driving, S.drive = false, Vector3.zero
-
-    if was and S.humanoid and S.humanoid.Parent
-        and (force or not F.manualMove()) then
-        pcall(function()
-            S.humanoid:Move(Vector3.zero, false)
-        end)
-    end
+	if S.driving then
+		S.driving, S.drive = false, Vector3.zero
+		if force and S.humanoid and S.humanoid.Parent then
+			pcall(function() S.humanoid:Move(Vector3.zero, false) end)
+		end
+	end
 end
 
 function F.reset()
-    S.phase = "IDLE"
-    S.phaseBall, S.finish, S.ball, S.lane = nil, nil, nil, nil
-    S.nextPlan = 0
-    F.stop()
-end
-
-function F.pause(reason)
-    F.stop(true)
-
-    C.Dribble, C.Moss, C.Juggle, C.Mode =
-        false, false, false, "SMART"
-
-    C.AutoTouch = false
-    F.reset()
-
-    S.manualDown, S.manualUntil, S.touchAt = false, 0, -100
-    S.inspect, S.rebind, S.probe, S.pending =
-        false, false, nil, false
-
-    S.mossMessage, S.errorUntil, S.spawnStable = nil, nil, nil
-    S.spawnReady, S.spawnAt = false, os.clock() + 0.6
-    S.contact, S.mossRequest = nil, nil
-    S.mossKeys = {}
-    S.generation += 1
-    S.nextKick = 0
-    S.message = reason or "New spawn: automatic modes OFF"
-
-    for _, record in pairs(S.balls) do
-        F.clearPairs(record)
-    end
-end
-
-function F.save()
-    local data = {}
-
-    for _, key in ipairs(configKeys) do
-        data[key] = key == "DribbleKey"
-            and C.DribbleKey.Name or C[key]
-    end
-
-    env.AXION_ADVANCED_OPTIONS = data
-
-    if type(writefile) == "function" then
-        pcall(function()
-            writefile(fileName, Http:JSONEncode(data))
-        end)
-    end
-end
-
-function F.character()
-    local character = player.Character
-
-    if character ~= S.character then
-        F.pause("New spawn: waiting for character and game HUD")
-        S.character = character
-        S.removing = nil
-        S.nextWorld = 0
-    end
-
-    S.root = character
-        and character:FindFirstChild("HumanoidRootPart")
-
-    S.humanoid = character
-        and character:FindFirstChildOfClass("Humanoid")
-
-    if S.rays then
-        local ignore = {}
-        if character then table.insert(ignore, character) end
-        if S.folder then table.insert(ignore, S.folder) end
-        S.rays.FilterDescendantsInstances = ignore
-    end
-
-    if S.humanoid ~= S.watchedHumanoid then
-        if S.deathConnection then
-            S.deathConnection:Disconnect()
-        end
-
-        S.watchedHumanoid = S.humanoid
-
-        if S.humanoid then
-            S.deathConnection = F.connect(
-                S.humanoid.Died,
-                function()
-                    F.pause("Character died: automatic modes OFF")
-                end
-            )
-        end
-    end
-
-    return character
-        and character.Parent
-        and character ~= S.removing
-        and S.root
-        and S.root.Parent == character
-        and not S.root.Anchored
-        and S.humanoid
-        and S.humanoid.Parent == character
-        and S.humanoid.Health > 0
-end
-
-function F.values()
-    local gui = player:FindFirstChild("PlayerGui")
-    local main = gui and gui:FindFirstChild("Main")
-    return main and main:FindFirstChild("Values")
-end
-
-function F.gameReason()
-    if not F.character() then
-        return "waiting for a living character"
-    end
-
-    if player.Team and (
-        player.Team.Name == "Spectating"
-        or player.Team.Name == "Picking"
-    ) then
-        return "join a playing team"
-    end
-
-    local values = F.values()
-    local active = values and values:FindFirstChild("Active")
-    local menu = values and values:FindFirstChild("InMenu")
-    local ragdoll = values and values:FindFirstChild("Ragdoll")
-
-    if not (active and menu and ragdoll) then
-        return "waiting for game HUD"
-    end
-
-    if not active.Value then return "waiting for active play" end
-    if menu.Value then return "close the game menu" end
-    if ragdoll.Value then return "recovering from ragdoll" end
-end
-
-function F.blocked()
-    local reason = F.gameReason()
-
-    if reason then
-        S.spawnStable = nil
-        S.spawnReady = false
-        F.stop(true)
-        return reason
-    end
-
-    if not S.spawnReady then
-        local now = os.clock()
-        S.spawnStable = S.spawnStable or now
-
-        if now < S.spawnAt or now - S.spawnStable < 0.25 then
-            return "waiting for spawn to settle"
-        end
-
-        S.spawnReady = true
-    end
-
-    if not S.focused then return "game window is unfocused" end
-    if Input:GetFocusedTextBox() then return "typing in a text box" end
-end
-
-function F.manualMove()
-    for _, key in ipairs({
-        Enum.KeyCode.W, Enum.KeyCode.A,
-        Enum.KeyCode.S, Enum.KeyCode.D,
-        Enum.KeyCode.Up, Enum.KeyCode.Down,
-        Enum.KeyCode.Left, Enum.KeyCode.Right,
-    }) do
-        if Input:IsKeyDown(key) then return true end
-    end
-
-    if Input.GamepadEnabled then
-        for _, value in ipairs(
-            Input:GetGamepadState(Enum.UserInputType.Gamepad1)
-        ) do
-            if value.KeyCode == Enum.KeyCode.Thumbstick1
-                and value.Position.Magnitude > 0.22 then
-                return true
-            end
-        end
-    end
-
-    return Input.TouchEnabled and os.clock() - S.touchAt < 0.3
-end
-
-function F.message(text)
-    S.message = text
+	S.ball, S.lane, S.nextPlan = nil, nil, 0
+	S.mossCharge = {}
+	if S.activeChargeTrack then
+		pcall(function() S.activeChargeTrack:Stop(0.05) end)
+		S.activeChargeTrack = nil
+	end
+	F.stop()
 end
 
 function F.clearPairs(record)
-    for _, pair in ipairs(record.pairs or {}) do
-        pair:Destroy()
-    end
-    record.pairs, record.character = nil, nil
+	for _, p in ipairs(record.pairs or {}) do p:Destroy() end
+	record.pairs, record.character = nil, nil
 end
 
 function F.restore(ball, record)
-    F.clearPairs(record)
+	F.clearPairs(record)
+	if ball.Parent then pcall(function() ball.Size = record.size end) end
+end
 
-    if ball.Parent then
-        pcall(function()
-            ball.Size = record.size
-        end)
-    end
+function F.restoreGoalieHB()
+	if S.goalieTarget and S.goalieTarget.Parent and S.goalieSavedSize then
+		pcall(function() S.goalieTarget.Size = S.goalieSavedSize end)
+	end
+	S.goalieTarget, S.goalieSavedSize, S.goalieCurrentScale, S.goalieSaving = nil, nil, 1, false
+	if S.goalieBox then
+		S.goalieBox.Adornee = nil
+		S.goalieBox.Visible = false
+	end
+end
+
+function F.pause(reason)
+	F.stop(true)
+	C.Moss, C.Juggle = false, false
+	F.reset()
+	S.manualDown, S.manualUntil, S.touchAt = false, 0, -100
+	S.mossKeys, S.goalieKeys, S.mossBallLock = {}, {}, {}
+	S.goalHoldUntil, S.scoredField = 0, nil
+	S.nextKick = 0
+	S.message = reason or "New spawn"
+	for _, rec in pairs(S.balls) do F.clearPairs(rec) end
+end
+
+function F.save()
+	local data = {}
+	for _, key in ipairs(configKeys) do
+		data[key] = key == "DribbleKey" and C.DribbleKey.Name or C[key]
+	end
+	env.AXION_ADVANCED_OPTIONS = data
+	if type(writefile) == "function" then
+		pcall(function() writefile(fileName, Http:JSONEncode(data)) end)
+	end
+end
+
+function F.character()
+	local char = player.Character
+	if char ~= S.character then
+		F.pause("New spawn")
+		S.character = char
+		S.animCache = {}
+		S.nextWorld = 0
+	end
+	S.root = char and char:FindFirstChild("HumanoidRootPart")
+	S.humanoid = char and char:FindFirstChildOfClass("Humanoid")
+	if S.humanoid ~= S.watchedHumanoid then
+		if S.deathConnection then S.deathConnection:Disconnect() end
+		S.watchedHumanoid = S.humanoid
+		if S.humanoid then
+			S.deathConnection = F.connect(S.humanoid.Died, function() F.pause("Died") end)
+		end
+	end
+	return char and char.Parent and S.root and S.root.Parent == char and not S.root.Anchored
+		and S.humanoid and S.humanoid.Parent == char and S.humanoid.Health > 0
 end
 
 function F.syncBalls()
-    local folder = World:FindFirstChild("Footballs")
-    S.folder = folder
-
-    local present = {}
-
-    if folder then
-        for _, ball in ipairs(folder:GetChildren()) do
-            if ball:IsA("BasePart") and ball.Name == "Ball" then
-                present[ball] = true
-
-                if not S.balls[ball] then
-                    S.balls[ball] = {size = ball.Size}
-                end
-            end
-        end
-    end
-
-    for ball, record in pairs(S.balls) do
-        if not present[ball] then
-            F.restore(ball, record)
-            S.balls[ball] = nil
-        else
-            local size = C.Reach
-                and Vector3.new(C.ReachSize, C.ReachSize, C.ReachSize)
-                or record.size
-
-            if ball.Size ~= size then ball.Size = size end
-
-            local protect = C.Reach and C.Shield
-                and S.root and S.character
-                and (ball.Position - S.root.Position).Magnitude < 36
-
-            if not protect then
-                F.clearPairs(record)
-            elseif record.character ~= S.character then
-                F.clearPairs(record)
-                record.pairs, record.character = {}, S.character
-
-                for _, part in ipairs(S.character:GetDescendants()) do
-                    if part:IsA("BasePart") then
-                        local pair = Instance.new("NoCollisionConstraint")
-                        pair.Name = "AXION_Shield"
-                        pair.Part0 = ball
-                        pair.Part1 = part
-                        pair.Parent = ball
-                        table.insert(record.pairs, pair)
-                    end
-                end
-            end
-        end
-    end
+	local folder = World:FindFirstChild("Footballs")
+	S.folder = folder
+	local present = {}
+	if folder then
+		for _, b in ipairs(folder:GetChildren()) do
+			if b:IsA("BasePart") and b.Name == "Ball" then
+				present[b] = true
+				if not S.balls[b] then S.balls[b] = { size = b.Size } end
+			end
+		end
+	end
+	for b in pairs(S.mossBallLock) do if not present[b] then S.mossBallLock[b] = nil end end
+	for b in pairs(S.mossCharge) do if not present[b] then S.mossCharge[b] = nil end end
+	for b, rec in pairs(S.balls) do
+		if not present[b] then
+			F.restore(b, rec)
+			S.balls[b] = nil
+		else
+			local size = C.Reach and Vector3.new(C.ReachSize, C.ReachSize, C.ReachSize) or rec.size
+			if b.Size ~= size then b.Size = size end
+			local protect = C.Reach and C.Shield and S.root and S.character and (b.Position - S.root.Position).Magnitude < 40
+			if not protect then
+				F.clearPairs(rec)
+			elseif rec.character ~= S.character then
+				F.clearPairs(rec)
+				rec.pairs, rec.character = {}, S.character
+				for _, part in ipairs(S.character:GetDescendants()) do
+					if part:IsA("BasePart") then
+						local pair = Instance.new("NoCollisionConstraint")
+						pair.Name = "AXION_Shield"
+						pair.Part0, pair.Part1, pair.Parent = b, part, b
+						table.insert(rec.pairs, pair)
+					end
+				end
+			end
+		end
+	end
 end
 
 function F.closest(radius, lockBall)
-    if not S.root then return nil, math.huge end
-
-    local best, distance = nil, radius
-    local center = S.root.Position - Vector3.new(0, 0.25, 0)
-
-    for ball in pairs(S.balls) do
-        if ball.Parent == S.folder and not ball.Anchored then
-            local d = (ball.Position - center).Magnitude
-
-            if d <= distance then
-                best, distance = ball, d
-            end
-        end
-    end
-
-    if lockBall ~= false and S.ball and S.balls[S.ball]
-        and S.ball.Parent == S.folder
-        and not S.ball.Anchored then
-
-        local locked = (S.ball.Position - center).Magnitude
-
-        if locked <= radius and locked <= distance + 0.65 then
-            return S.ball, locked
-        end
-    end
-
-    return best, distance
+	if not S.root then return nil, math.huge end
+	local best, dist = nil, radius
+	local center = S.root.Position - Vector3.new(0, 0.25, 0)
+	for b in pairs(S.balls) do
+		if b.Parent == S.folder and not b.Anchored then
+			local d = (b.Position - center).Magnitude
+			if d <= dist then best, dist = b, d end
+		end
+	end
+	if lockBall ~= false and S.ball and S.balls[S.ball] and S.ball.Parent == S.folder and not S.ball.Anchored then
+		local locked = (S.ball.Position - center).Magnitude
+		if locked <= radius and locked <= dist + 0.65 then return S.ball, locked end
+	end
+	return best, dist
 end
 
 function F.part(node)
-    if not node then return nil end
-    if node:IsA("BasePart") then return node end
-
-    return (node:IsA("Model") and node.PrimaryPart)
-        or node:FindFirstChildWhichIsA("BasePart", true)
+	if not node then return nil end
+	if node:IsA("BasePart") then return node end
+	return (node:IsA("Model") and node.PrimaryPart) or node:FindFirstChildWhichIsA("BasePart", true)
 end
 
 function F.goals(field)
-    local hitboxes = field:FindFirstChild("Hitboxes")
-    local goals = hitboxes and hitboxes:FindFirstChild("Goals")
+	local hb = field:FindFirstChild("Hitboxes")
+	local g = hb and hb:FindFirstChild("Goals")
+	return F.part(g and g:FindFirstChild("Home")), F.part(g and g:FindFirstChild("Away"))
+end
 
-    return F.part(goals and goals:FindFirstChild("Home")),
-        F.part(goals and goals:FindFirstChild("Away"))
+function F.keepers(field)
+	local hb = field:FindFirstChild("Hitboxes")
+	local k = hb and hb:FindFirstChild("Keeper")
+	local b = k and k:FindFirstChild("Bigger")
+	return b and F.part(b:FindFirstChild("Home")), b and F.part(b:FindFirstChild("Away"))
+end
+
+function F.onScoredSignal(...)
+	if not S.alive then return end
+	local now = os.clock()
+	S.lastScoredAt = now
+	S.goalHoldUntil = now + 2.2
+	S.scoredField = S.field
+	for i = 1, select("#", ...) do
+		local arg = select(i, ...)
+		if typeof(arg) == "Instance" then
+			if arg:IsA("BasePart") and arg.Name == "Ball" then S.mossBallLock[arg] = now + 3.5
+			elseif arg.Parent == S.fields then S.scoredField = arg end
+		elseif type(arg) == "table" then
+			if typeof(arg.Field) == "Instance" then S.scoredField = arg.Field end
+			if typeof(arg.Ball) == "Instance" then S.mossBallLock[arg.Ball] = now + 3.5 end
+		end
+	end
+	F.message("GOAL -> Moss paused")
+	F.hud()
+end
+
+function F.bindScoredRemote()
+	local r = Storage:FindFirstChild("Remotes")
+	local g = r and r:FindFirstChild("Game")
+	local info = g and g:FindFirstChild("Information")
+	local scored = info and info:FindFirstChild("Scored")
+	if scored == S.scoredRemote and S.scoredConn then return end
+	if S.scoredConn then pcall(function() S.scoredConn:Disconnect() end); S.scoredConn = nil end
+	S.scoredRemote = scored
+	if not scored then return end
+	if scored:IsA("RemoteEvent") or scored:IsA("UnreliableRemoteEvent") then
+		S.scoredConn = scored.OnClientEvent:Connect(function(...) F.onScoredSignal(...) end)
+	elseif scored:IsA("RemoteFunction") then
+		S.scoredRemoteFunc = scored
+		pcall(function()
+			scored.OnClientInvoke = function(...) F.onScoredSignal(...); return true end
+		end)
+	end
+end
+
+local function pointInBox(part, pos, pad)
+	if not (part and part.Parent) then return false end
+	local lp = part.CFrame:PointToObjectSpace(pos)
+	local h = part.Size * 0.5 + Vector3.one * (pad or 1.2)
+	return math.abs(lp.X) <= h.X and math.abs(lp.Y) <= h.Y + 2.5 and math.abs(lp.Z) <= h.Z
+end
+
+function F.isBallScored(ball, now)
+	if not ball then return true, "no ball" end
+	if S.mossBallLock[ball] and now < S.mossBallLock[ball] then return true, "locked" end
+	if S.field and S.field.Parent then
+		local hGoal, aGoal = F.goals(S.field)
+		if pointInBox(hGoal, ball.Position, 1.4) or pointInBox(aGoal, ball.Position, 1.4) then
+			S.mossBallLock[ball] = now + 2.0
+			S.goalHoldUntil = math.max(S.goalHoldUntil, now + 1.2)
+			return true, "in goal"
+		end
+	end
+	if now < S.goalHoldUntil and (not S.scoredField or S.scoredField == S.field) then return true, "scored" end
+	return false, nil
 end
 
 function F.bounds(field)
-    S.bounds = nil
-
-    local decor = field:FindFirstChild("Decor")
-    local lines = decor and decor:FindFirstChild("Lines")
-    local outline = lines and (
-        lines:FindFirstChild("Outdoor")
-        or lines:FindFirstChild("Indoor")
-    )
-
-    if not outline then return end
-
-    local loX, hiX = math.huge, -math.huge
-    local loZ, hiZ = math.huge, -math.huge
-
-    for _, part in ipairs(outline:GetDescendants()) do
-        if part:IsA("BasePart") then
-            local cf = part.CFrame
-            local size = part.Size * 0.5
-            local pos = part.Position
-
-            local x = math.abs(cf.RightVector.X) * size.X
-                + math.abs(cf.UpVector.X) * size.Y
-                + math.abs(cf.LookVector.X) * size.Z
-
-            local z = math.abs(cf.RightVector.Z) * size.X
-                + math.abs(cf.UpVector.Z) * size.Y
-                + math.abs(cf.LookVector.Z) * size.Z
-
-            loX, hiX = math.min(loX, pos.X - x), math.max(hiX, pos.X + x)
-            loZ, hiZ = math.min(loZ, pos.Z - z), math.max(hiZ, pos.Z + z)
-        end
-    end
-
-    if hiX - loX > 12 and hiZ - loZ > 12 then
-        S.bounds = {
-            loX + 2.2, hiX - 2.2,
-            loZ + 2.2, hiZ - 2.2,
-        }
-    end
+	S.bounds = nil
+	local lines = field:FindFirstChild("Decor") and field.Decor:FindFirstChild("Lines")
+	local outline = lines and (lines:FindFirstChild("Outdoor") or lines:FindFirstChild("Indoor"))
+	if not outline then return end
+	local loX, hiX, loZ, hiZ = math.huge, -math.huge, math.huge, -math.huge
+	for _, p in ipairs(outline:GetDescendants()) do
+		if p:IsA("BasePart") then
+			local cf, sz, pos = p.CFrame, p.Size * 0.5, p.Position
+			local x = math.abs(cf.RightVector.X)*sz.X + math.abs(cf.UpVector.X)*sz.Y + math.abs(cf.LookVector.X)*sz.Z
+			local z = math.abs(cf.RightVector.Z)*sz.X + math.abs(cf.UpVector.Z)*sz.Y + math.abs(cf.LookVector.Z)*sz.Z
+			loX, hiX = math.min(loX, pos.X - x), math.max(hiX, pos.X + x)
+			loZ, hiZ = math.min(loZ, pos.Z - z), math.max(hiZ, pos.Z + z)
+		end
+	end
+	if hiX - loX > 12 and hiZ - loZ > 12 then S.bounds = { loX + 2.2, hiX - 2.2, loZ + 2.2, hiZ - 2.2 } end
 end
 
-function F.bound(point)
-    local bounds = S.bounds
+function F.bound(pt)
+	local b = S.bounds
+	return b and Vector3.new(math.clamp(pt.X, b[1], b[2]), pt.Y, math.clamp(pt.Z, b[3], b[4])) or pt
+end
 
-    return bounds and Vector3.new(
-        math.clamp(point.X, bounds[1], bounds[2]),
-        point.Y,
-        math.clamp(point.Z, bounds[3], bounds[4])
-    ) or point
+function F.detectTeam()
+	local function norm(val)
+		if type(val) ~= "string" then return nil end
+		local low = string.lower(val)
+		if string.find(low, "home", 1, true) then return "Home", "Away" end
+		if string.find(low, "away", 1, true) then return "Away", "Home" end
+		return nil
+	end
+	local own, enemy = norm(player.Team and player.Team.Name)
+	if own then return own, enemy end
+	own, enemy = norm(player:GetAttribute("Team") or player:GetAttribute("Side"))
+	if own then return own, enemy end
+	if S.character then
+		own, enemy = norm(S.character:GetAttribute("Team") or (S.character.Parent and S.character.Parent.Name))
+		if own then return own, enemy end
+	end
+	return nil, nil
 end
 
 function F.world()
-    if not S.root then return end
-
-    local stadium = World:FindFirstChild("Stadium")
-    S.fields = stadium and stadium:FindFirstChild("Fields")
-
-    if not S.fields then
-        S.field, S.goal, S.bounds = nil, nil, nil
-        return
-    end
-
-    local best, score = nil, math.huge
-
-    for _, field in ipairs(S.fields:GetChildren()) do
-        local home, away = F.goals(field)
-
-        if home or away then
-            local center = home and away
-                and (home.Position + away.Position) * 0.5
-                or (home or away).Position
-
-            local point = field:FindFirstChild("Point")
-            if point and point:IsA("BasePart") then
-                center = point.Position
-            end
-
-            local d = F.flat(center - S.root.Position).Magnitude
-                - (field == S.field and 7 or 0)
-
-            if d < score then best, score = field, d end
-        end
-    end
-
-    if S.selectedField and S.selectedField.Parent == S.fields then
-        best = S.selectedField
-    end
-
-    if not best then
-        S.field, S.goal, S.bounds = nil, nil, nil
-        return
-    end
-
-    if best ~= S.field or not S.bounds then F.bounds(best) end
-    S.field = best
-
-    local home, away = F.goals(best)
-    local team = player.Team and player.Team.Name
-
-    if team == "Home" then
-        S.goal = away
-    elseif team == "Away" then
-        S.goal = home
-    elseif S.selectedGoal and S.selectedGoal.Parent
-        and (S.selectedGoal == home or S.selectedGoal == away) then
-        S.goal = S.selectedGoal
-    elseif not home or not away then
-        S.goal = home or away
-    else
-        local h = F.flat(home.Position - S.root.Position)
-        local a = F.flat(away.Position - S.root.Position)
-
-        if math.min(h.Magnitude, a.Magnitude) < 40 then
-            S.goal = h.Magnitude < a.Magnitude and home or away
-        else
-            S.goal = F.unit(h):Dot(S.root.CFrame.LookVector)
-                > F.unit(a):Dot(S.root.CFrame.LookVector)
-                and home or away
-        end
-    end
+	if not S.root then return end
+	F.bindScoredRemote()
+	local stadium = World:FindFirstChild("Stadium")
+	S.fields = stadium and stadium:FindFirstChild("Fields")
+	if not S.fields then S.field, S.goal, S.ownGoal, S.enemyKeeper, S.bounds = nil, nil, nil, nil, nil; return end
+	local best, score = nil, math.huge
+	for _, field in ipairs(S.fields:GetChildren()) do
+		local home, away = F.goals(field)
+		if home or away then
+			local center = home and away and (home.Position + away.Position) * 0.5 or (home or away).Position
+			local pt = field:FindFirstChild("Point")
+			if pt and pt:IsA("BasePart") then center = pt.Position end
+			local d = F.flat(center - S.root.Position).Magnitude - (field == S.field and 8 or 0)
+			if d < score then best, score = field, d end
+		end
+	end
+	if not best then S.field, S.goal, S.ownGoal, S.enemyKeeper, S.bounds = nil, nil, nil, nil, nil; return end
+	if best ~= S.field or not S.bounds then F.bounds(best) end
+	S.field = best
+	local hGoal, aGoal = F.goals(best)
+	local hKeep, aKeep = F.keepers(best)
+	local own, enemy = F.detectTeam()
+	S.ownTeam, S.enemyTeam = own, enemy
+	if own == "Home" then S.ownGoal, S.goal, S.enemyKeeper = hGoal, aGoal, aKeep
+	elseif own == "Away" then S.ownGoal, S.goal, S.enemyKeeper = aGoal, hGoal, hKeep
+	elseif not hGoal or not aGoal then S.goal, S.ownGoal = hGoal or aGoal, hGoal and aGoal or hGoal
+	else
+		local h = F.flat(hGoal.Position - S.root.Position).Magnitude
+		local a = F.flat(aGoal.Position - S.root.Position).Magnitude
+		if h < a then S.ownGoal, S.goal, S.enemyKeeper = hGoal, aGoal, aKeep
+		else S.ownGoal, S.goal, S.enemyKeeper = aGoal, hGoal, hKeep end
+	end
 end
 
 function F.enemies(now)
-    local result, history = {}, {}
-
-    if not S.root then
-        S.enemies, S.history = result, history
-        return
-    end
-
-    for _, other in ipairs(Players:GetPlayers()) do
-        local team = other.Team and other.Team.Name
-
-        if other ~= player
-            and not (player.Team and other.Team == player.Team)
-            and team ~= "Spectating"
-            and team ~= "Picking"
-            and other.Character then
-
-            local root = other.Character:FindFirstChild("HumanoidRootPart")
-            local humanoid = other.Character:FindFirstChildOfClass("Humanoid")
-
-            if root and humanoid and humanoid.Health > 0
-                and (root.Position - S.root.Position).Magnitude < 60 then
-
-                local velocity = F.limit(
-                    F.flat(root.AssemblyLinearVelocity), 80
-                )
-
-                local previous = S.history[other]
-                local acceleration = previous and F.limit(
-                    (velocity - previous.velocity)
-                        / math.max(now - previous.at, 0.03),
-                    50
-                ) or Vector3.zero
-
-                local enemy = {
-                    pos = root.Position,
-                    velocity = velocity,
-                    accel = acceleration,
-                    at = now,
-                }
-
-                history[other] = enemy
-                table.insert(result, enemy)
-            end
-        end
-    end
-
-    S.enemies, S.history = result, history
+	local result, hist = {}, {}
+	if not S.root then S.enemies, S.history = result, hist; return end
+	for _, other in ipairs(Players:GetPlayers()) do
+		local t = other.Team and other.Team.Name
+		if other ~= player and not (player.Team and other.Team == player.Team) and t ~= "Spectating" and t ~= "Picking" and other.Character then
+			local root = other.Character:FindFirstChild("HumanoidRootPart")
+			local hum = other.Character:FindFirstChildOfClass("Humanoid")
+			if root and hum and hum.Health > 0 and (root.Position - S.root.Position).Magnitude < 60 then
+				local vel = F.limit(F.flat(root.AssemblyLinearVelocity), 80)
+				local prev = S.history[other]
+				local accel = prev and F.limit((vel - prev.velocity) / math.max(now - prev.at, 0.03), 50) or Vector3.zero
+				local e = { pos = root.Position, velocity = vel, accel = accel, at = now }
+				hist[other], result[#result + 1] = e, e
+			end
+		end
+	end
+	S.enemies, S.history = result, hist
 end
 
 function F.latency()
-    local ok, value = pcall(function()
-        return player:GetNetworkPing()
-    end)
-
-    if not ok or type(value) ~= "number" then
-        ok, value = pcall(function()
-            return game:GetService("Stats")
-                .Network.ServerStatsItem["Data Ping"]:GetValue() / 2000
-        end)
-    end
-
-    if ok and type(value) == "number" and value == value then
-        S.ping = S.ping * 0.75
-            + math.clamp(value, 0, 0.5) * 0.25
-    end
+	local ok, v = pcall(function() return player:GetNetworkPing() end)
+	if ok and type(v) == "number" and v == v then S.ping = S.ping * 0.75 + math.clamp(v, 0, 0.5) * 0.25 end
 end
 
-function F.enemyAt(enemy, time)
-    return enemy.pos
-        + enemy.velocity * time
-        + enemy.accel * (0.5 * time * time)
+function F.enemyAt(e, t) return e.pos + e.velocity * t + e.accel * (0.5 * t * t) end
+
+function F.pressure(pt)
+	local dist, threat = math.huge, nil
+	for _, e in ipairs(S.enemies) do
+		local d = F.flat(F.enemyAt(e, math.clamp(S.ping + 0.08, 0.08, 0.35)) - pt).Magnitude
+		if d < dist then dist, threat = d, e end
+	end
+	return dist, threat
 end
 
-function F.pressure(point)
-    local distance, threat = math.huge, nil
-
-    for _, enemy in ipairs(S.enemies) do
-        local d = F.flat(
-            F.enemyAt(
-                enemy,
-                math.clamp(S.ping + 0.08, 0.08, 0.35)
-            ) - point
-        ).Magnitude
-
-        if d < distance then distance, threat = d, enemy end
-    end
-
-    return distance, threat
-end
-
-function F.intent(manual)
-    if manual and S.humanoid.MoveDirection.Magnitude > 0.1 then
-        return F.unit(F.flat(S.humanoid.MoveDirection))
-    end
-
-    if S.goal and S.goal.Parent then
-        return F.unit(F.flat(S.goal.Position - S.root.Position))
-    end
-
-    return F.unit(F.flat(S.root.CFrame.LookVector))
+function F.intent()
+	if S.goal and S.goal.Parent then return F.unit(F.flat(S.goal.Position - S.root.Position)) end
+	return F.unit(F.flat(S.root.CFrame.LookVector))
 end
 
 function F.plan(ball, forward, now)
-    if now < S.nextPlan and S.lane and S.planBall == ball
-        and S.planForward:Dot(forward) > 0.9 then
-        return S.lane
-    end
-
-    S.nextPlan, S.planBall, S.planForward =
-        now + 0.06, ball, forward
-
-    local pressure, threat = F.pressure(ball.Position)
-    S.pressure, S.threat = pressure, threat
-
-    if not C.Avoid or (#S.enemies == 0 and not S.rays) then
-        S.lane, S.move = forward, "CARRY"
-        return forward
-    end
-
-    local side = Vector3.new(-forward.Z, 0, forward.X)
-    local best, bestScore, bestAngle = forward, -math.huge, 0
-    local lead = math.clamp(S.ping + 0.06, 0.06, 0.32)
-
-    for _, degrees in ipairs(S.angles) do
-        local angle = math.rad(degrees)
-        local direction = forward * math.cos(angle)
-            + side * math.sin(angle)
-
-        local score = direction:Dot(forward) * 2.4
-
-        if S.lane then
-            score += direction:Dot(S.lane) * 0.55
-        end
-
-        if S.rays then
-            local hit = World:Raycast(
-                S.root.Position, direction * 5.5, S.rays
-            )
-
-            if hit then
-                score -= 15 * (
-                    1 - math.clamp(hit.Distance / 5.5, 0, 1)
-                )
-            end
-        end
-
-        for i = 1, 3 do
-            local time = lead + i * 0.10
-            local point = ball.Position + direction * (1 + i * 1.1)
-
-            score -= F.flat(point - F.bound(point)).Magnitude * 3.5
-
-            for _, enemy in ipairs(S.enemies) do
-                local d = F.flat(F.enemyAt(enemy, time) - point).Magnitude
-                score -= math.max(0, 6 - d)^2 * 0.14
-            end
-        end
-
-        if score > bestScore then
-            best, bestScore, bestAngle = direction, score, degrees
-        end
-    end
-
-    S.lane = F.unit(best)
-    S.move = math.abs(bestAngle) >= 110
-        and "DRAG BACK"
-        or (pressure < 8 and "SHIELD / CUT" or "CARRY")
-
-    return S.lane
+	if now < S.nextPlan and S.lane and S.planBall == ball and S.planForward:Dot(forward) > 0.9 then return S.lane end
+	S.nextPlan, S.planBall, S.planForward = now + 0.04, ball, forward
+	local p, t = F.pressure(ball.Position)
+	S.pressure, S.threat = p, t
+	if not C.Avoid or #S.enemies == 0 then S.lane = forward; return forward end
+	local side = Vector3.new(-forward.Z, 0, forward.X)
+	local best, bestScore = forward, -math.huge
+	for _, deg in ipairs(S.angles) do
+		local rad = math.rad(deg)
+		local dir = forward * math.cos(rad) + side * math.sin(rad)
+		local sc = dir:Dot(forward) * 2.4 + (S.lane and dir:Dot(S.lane) * 0.55 or 0)
+		for i = 1, 3 do
+			local pt = ball.Position + dir * (1 + i * 1.1)
+			sc -= F.flat(pt - F.bound(pt)).Magnitude * 3.5
+			for _, e in ipairs(S.enemies) do
+				local d = F.flat(F.enemyAt(e, 0.1 + i * 0.1) - pt).Magnitude
+				sc -= math.max(0, 6 - d)^2 * 0.14
+			end
+		end
+		if sc > bestScore then best, bestScore = dir, sc end
+	end
+	S.lane = F.unit(best)
+	return S.lane
 end
 
 function F.intercept(ball)
-    local origin = ball.Position
-    local velocity = F.flat(ball.AssemblyLinearVelocity)
-    local speed = math.max(S.humanoid.WalkSpeed or 16, 8)
-    local target = origin
+	local origin = ball.Position
+	local vel = F.flat(ball.AssemblyLinearVelocity)
+	local speed = math.max(S.humanoid.WalkSpeed or 16, 12)
+	local target = origin
+	for i = 1, 10 do
+		local t = i * 0.08
+		target = F.bound(origin + vel * math.min(t + S.ping, 0.7))
+		if F.flat(target - S.root.Position).Magnitude <= speed * t + 2.5 then break end
+	end
+	return target
+end
 
-    for i = 1, 8 do
-        local time = i * 0.10
+function F.isBallAirborne(ball)
+	return ball and S.root and ((ball.Position.Y - S.root.Position.Y > 1.4) or (ball.AssemblyLinearVelocity.Y > 4))
+end
 
-        target = F.bound(
-            origin + velocity * math.min(time + S.ping, 0.65)
-        )
+local function findAnimTrack(animator, keywords)
+	if not animator then return nil end
+	local cacheKey = table.concat(keywords, "|")
+	local cached = S.animCache[cacheKey]
+	if cached and cached.Parent then return cached end
 
-        if F.flat(target - S.root.Position).Magnitude
-            <= speed * time + 2 then
-            break
-        end
-    end
+	local okT, tracks = pcall(function() return animator:GetPlayingAnimationTracks() end)
+	if okT and tracks then
+		for _, tr in ipairs(tracks) do
+			local n = string.lower(tr.Name or "")
+			for _, kw in ipairs(keywords) do
+				if string.find(n, kw, 1, true) then
+					S.animCache[cacheKey] = tr
+					return tr
+				end
+			end
+		end
+	end
 
-    return target
+	local roots = {
+		Storage:FindFirstChild("Animations"),
+		Storage:FindFirstChild("Assets"),
+		Storage,
+	}
+	for _, root in ipairs(roots) do
+		if root then
+			for _, desc in ipairs(root:GetDescendants()) do
+				if desc:IsA("Animation") then
+					local n = string.lower(desc.Name)
+					for _, kw in ipairs(keywords) do
+						if string.find(n, kw, 1, true) then
+							local okL, tr = pcall(function() return animator:LoadAnimation(desc) end)
+							if okL and tr then
+								tr.Priority = Enum.AnimationPriority.Action
+								S.animCache[cacheKey] = tr
+								return tr
+							end
+						end
+					end
+				end
+			end
+		end
+	end
+	return nil
+end
+
+function F.triggerKickAnim(action, phase)
+	local now = os.clock()
+	if phase ~= "release" and now - S.lastAnim < 0.08 then return end
+	S.lastAnim = now
+
+	local pkgs = Storage:FindFirstChild("Packages")
+	if pkgs then
+		local ok, Knit = pcall(require, pkgs:FindFirstChild("Knit"))
+		if ok and Knit and type(Knit.GetController) == "function" then
+			for _, name in ipairs({ "ActionController", "KickController", "AnimationController" }) do
+				local okC, ctrl = pcall(function() return Knit.GetController(name) end)
+				if okC and ctrl then
+					if phase == "charge" then
+						if type(ctrl.RequestAction) == "function" then pcall(function() ctrl:RequestAction("Charge") end) end
+						if type(ctrl.StartCharge) == "function" then pcall(function() ctrl:StartCharge(action or "Shoot") end) end
+					elseif phase == "release" then
+						if type(ctrl.Release) == "function" then pcall(function() ctrl:Release(action or "Shoot") end) end
+						if type(ctrl.RequestAction) == "function" then pcall(function() ctrl:RequestAction(action or "Shoot") end) end
+						if type(ctrl.PlayKick) == "function" then pcall(function() ctrl:PlayKick(action or "Shoot") end) end
+					else
+						if type(ctrl.RequestAction) == "function" then pcall(function() ctrl:RequestAction(action or "Shoot") end) end
+						if type(ctrl.PlayKick) == "function" then pcall(function() ctrl:PlayKick(action or "Shoot") end) end
+					end
+				end
+			end
+		end
+	end
+
+	local animator = S.humanoid and S.humanoid:FindFirstChildOfClass("Animator")
+	if not animator then return end
+
+	if phase == "charge" then
+		local chargeTrack = findAnimTrack(animator, { "charge", "windup", "aim", "power" })
+		if chargeTrack then
+			if S.activeChargeTrack and S.activeChargeTrack ~= chargeTrack then
+				pcall(function() S.activeChargeTrack:Stop(0.04) end)
+			end
+			S.activeChargeTrack = chargeTrack
+			pcall(function()
+				if not chargeTrack.IsPlaying then
+					chargeTrack:Play(0.04, 1, 1.35)
+				end
+			end)
+		end
+		return
+	end
+
+	if S.activeChargeTrack then
+		pcall(function() S.activeChargeTrack:Stop(0.03) end)
+		S.activeChargeTrack = nil
+	end
+
+	local keys = (action == "Shoot")
+		and { "shoot", "kick", "strike", "release" }
+		or { "dribble", "tap", "touch", "kick" }
+	local track = findAnimTrack(animator, keys)
+	if track then
+		pcall(function()
+			track:Stop(0.02)
+			track:Play(0.02, 1, 1.45)
+		end)
+	end
 end
 
 function F.remote()
-    if S.remote and S.remote.Parent then return S.remote end
-
-    local remotes = Storage:FindFirstChild("Remotes")
-    local gameRemotes = remotes and remotes:FindFirstChild("Game")
-    local touch = gameRemotes and gameRemotes:FindFirstChild("Touch")
-    local kick = touch and touch:FindFirstChild("Kick")
-
-    S.remote = nil
-
-    if kick and (
-        kick:IsA("RemoteEvent") or kick:IsA("RemoteFunction")
-    ) then
-        S.remote = kick
-    elseif touch and touch:IsA("RemoteFunction") then
-        S.remote = touch
-    end
-
-    return S.remote
+	if S.remote and S.remote.Parent then return S.remote end
+	local r = Storage:FindFirstChild("Remotes")
+	local g = r and r:FindFirstChild("Game")
+	local t = g and g:FindFirstChild("Touch")
+	local k = t and t:FindFirstChild("Kick")
+	S.remote = (k and (k:IsA("RemoteEvent") or k:IsA("RemoteFunction"))) and k or (t and t:IsA("RemoteFunction") and t or nil)
+	return S.remote
 end
 
-function F.send(ball, action, power, target, lift)
-    local now = os.clock()
-
-    if now < S.nextKick then return false, "waiting for next touch" end
-    if S.manualDown or now < S.manualUntil then
-        return false, "manual charge has priority"
-    end
-    if S.pending then return false, "waiting for previous request" end
-
-    if not (
-        ball and ball.Parent == S.folder
-        and not ball.Anchored and S.root and target
-    ) then
-        return false, "ball unavailable"
-    end
-
-    local remote = F.remote()
-
-    if not remote then
-        S.nextKick = now + 0.35
-        return false, "Touch.Kick remote unavailable"
-    end
-
-    local direction = F.flat(target - S.root.Position)
-    if direction.Magnitude < 0.05 then
-        return false, "no valid aim"
-    end
-
-    local rise = lift and math.clamp(
-        target.Y - S.root.Position.Y,
-        -direction.Magnitude * 0.06,
-        math.min(7.5, direction.Magnitude * 0.38)
-    ) or 0
-
-    local aim = CFrame.lookAt(
-        S.root.Position,
-        S.root.Position + direction + Vector3.new(0, rise, 0)
-    )
-
-    local payload = {
-        ball,
-        action,
-        math.clamp(power, 0, 1),
-        {Ground = not lift, Right = false, Left = false},
-        aim,
-        S.root.CFrame:VectorToObjectSpace(S.humanoid.MoveDirection),
-    }
-
-    local ok = true
-    local generation, ticket = S.generation, {}
-
-    if remote:IsA("RemoteEvent") then
-        ok = pcall(function()
-            remote:FireServer(payload)
-        end)
-    else
-        S.pending = ticket
-
-        task.spawn(function()
-            local success = pcall(function()
-                remote:InvokeServer(payload)
-            end)
-
-            if not S.alive or S.generation ~= generation
-                or S.pending ~= ticket then
-                return
-            end
-
-            S.pending = false
-
-            if not success then
-                S.errorUntil = os.clock() + 2
-                S.errorMessage = "RemoteFunction request failed"
-                S.nextKick = math.max(S.nextKick, os.clock() + 0.35)
-            end
-        end)
-    end
-
-    if not ok then
-        S.nextKick = now + 0.25
-        return false, "touch request failed"
-    end
-
-    local gap = C.Mode == "QUICK" and 0.12
-        or (C.Mode == "PRECISE" and 0.30 or 0.15)
-
-    if action == "Shoot" then gap = 0.12 end
-
-    S.nextKick = now + gap
-        + math.min(S.ping * 0.25, 0.08)
-        + math.min(S.stalls * 0.04, 0.20)
-
-    S.lastKick, S.requests = now, S.requests + 1
-
-    if not S.probe then
-        S.probe = {
-            ball = ball,
-            at = now,
-            velocity = ball.AssemblyLinearVelocity,
-        }
-    end
-
-    return true, "requested"
+function F.send(ball, action, power, target, lift, bypassLock)
+	local now = os.clock()
+	if not bypassLock and now < S.nextKick then return false end
+	if not (ball and ball.Parent == S.folder and not ball.Anchored and S.root and target) then return false end
+	local remote = F.remote()
+	if not remote then return false end
+	local forceGround = C.GroundOnly and F.isBallAirborne(ball)
+	local effLift = forceGround and false or lift
+	local dir = F.flat(target - S.root.Position)
+	if dir.Magnitude < 0.05 then return false end
+	local rise = forceGround and -math.max(dir.Magnitude * 0.45, 5.5)
+		or (effLift and math.clamp(target.Y - S.root.Position.Y, -dir.Magnitude * 0.15, math.min(7.5, dir.Magnitude * 0.38)) or 0)
+	local aim = CFrame.lookAt(S.root.Position, S.root.Position + dir + Vector3.new(0, rise, 0))
+	local payload = { ball, action, math.clamp(power, 0, 1), { Ground = not effLift, Right = false, Left = false }, aim, S.root.CFrame:VectorToObjectSpace(S.humanoid.MoveDirection) }
+	local ok = true
+	if remote:IsA("RemoteEvent") then ok = pcall(function() remote:FireServer(payload) end)
+	else task.spawn(function() pcall(function() remote:InvokeServer(payload) end) end) end
+	if not ok then return false end
+	S.nextKick = bypassLock and now or (now + 0.02)
+	S.lastKick, S.requests = now, S.requests + 1
+	return true
 end
 
-function F.observe(now)
-    local probe = S.probe
-    if not probe then return end
-
-    if not probe.ball.Parent then
-        S.probe = nil
-        return
-    end
-
-    if (
-        probe.ball.AssemblyLinearVelocity - probe.velocity
-    ).Magnitude > 2 then
-        S.stalls, S.probe = 0, nil
-    elseif now - probe.at > 0.45 + S.ping * 2 then
-        S.stalls, S.probe = math.min(S.stalls + 1, 5), nil
-    end
+function F.chargeAndTouch(ball, action, power, target, lift)
+	F.triggerKickAnim(action, "charge")
+	F.triggerKickAnim(action, "release")
+	return F.send(ball, action, power, target, lift, true)
 end
 
 function F.shotTarget(ball)
-    if not (S.goal and S.goal.Parent and S.root) then return nil end
+	if not (S.goal and S.goal.Parent and S.root) then return nil end
+	local fwd = F.unit(F.flat(S.goal.Position - S.root.Position))
+	if fwd.Magnitude < 0.01 then return nil end
+	local side = Vector3.new(-fwd.Z, 0, fwd.X)
+	local best, bestScore = nil, -math.huge
+	for _, sign in ipairs({ -1, 0, 1 }) do
+		local pt = S.goal.Position + side * 2.4 * sign
+		local clear = 12
+		for _, e in ipairs(S.enemies) do clear = math.min(clear, F.flat(F.enemyAt(e, 0.12) - pt).Magnitude) end
+		if S.enemyKeeper and S.enemyKeeper.Parent then clear = math.min(clear, F.flat(S.enemyKeeper.Position - pt).Magnitude * 1.4) end
+		local sc = clear - math.abs(sign) * 0.08
+		if sc > bestScore then best, bestScore = pt, sc end
+	end
+	best += fwd * 2
+	local h = (C.GroundOnly and F.isBallAirborne(ball)) and -6.5 or C.MossHeight
+	return Vector3.new(best.X, S.root.Position.Y + h, best.Z)
+end
 
-    local forward = F.unit(F.flat(S.goal.Position - S.root.Position))
-    if forward.Magnitude < 0.01 then return nil end
+local function rayToSegmentDist(origin, dir, pt)
+	local proj = math.max(0, (pt - origin):Dot(dir))
+	return (pt - (origin + dir * proj)).Magnitude, proj
+end
 
-    local side = Vector3.new(-forward.Z, 0, forward.X)
-    local width =
-        math.abs(side:Dot(S.goal.CFrame.RightVector))
-            * S.goal.Size.X * 0.5
-        + math.abs(side:Dot(S.goal.CFrame.LookVector))
-            * S.goal.Size.Z * 0.5
-
-    local offset = math.clamp(width * 0.55, 0.3, 3.8)
-    local origin = ball and ball.Position or S.root.Position
-    local best, bestScore = nil, -math.huge
-
-    for _, sign in ipairs({-1, 0, 1}) do
-        local point = S.goal.Position + side * offset * sign
-        local segment = F.flat(point - origin)
-        local lengthSquared = segment:Dot(segment)
-        local clearance, keeper = 12, 15
-
-        for _, enemy in ipairs(S.enemies) do
-            local future = F.enemyAt(
-                enemy, math.clamp(S.ping + 0.15, 0.1, 0.4)
-            )
-
-            local ratio = lengthSquared > 0.01 and math.clamp(
-                F.flat(future - origin):Dot(segment) / lengthSquared,
-                0, 1
-            ) or 0
-
-            clearance = math.min(
-                clearance,
-                F.flat(future - (origin + segment * ratio)).Magnitude
-            )
-
-            keeper = math.min(
-                keeper, F.flat(future - point).Magnitude
-            )
-        end
-
-        local score = clearance * 2 + keeper * 0.25
-            - math.abs(sign) * 0.08
-
-        if score > bestScore then
-            best, bestScore = point, score
-        end
-    end
-
-    best += forward * 2
-
-    local height = C.MossHeight
-    if C.Style == "SMART" then
-        height = F.pressure(origin) < 6 and 1 or 0
-    end
-
-    return Vector3.new(best.X, S.root.Position.Y + height, best.Z)
+function F.ballStopper(now)
+	if now < S.nextStop or not S.root then return end
+	local aimOrigin = S.root.Position
+	local aimDir = F.unit(F.flat(S.root.CFrame.LookVector))
+	local mouse, cam = player:GetMouse(), World.CurrentCamera
+	if mouse and cam and mouse.Hit then
+		local dCam = F.flat(mouse.Hit.Position - aimOrigin)
+		if dCam.Magnitude > 1.5 then aimDir = F.unit(dCam) end
+	end
+	local bestBall, bestScore, bestSpeed = nil, -math.huge, 0
+	for b in pairs(S.balls) do
+		if b.Parent == S.folder and not b.Anchored then
+			local d = (b.Position - aimOrigin).Magnitude
+			local vel = b.AssemblyLinearVelocity
+			local spd = vel.Magnitude
+			local incoming = vel:Dot(F.unit(aimOrigin - b.Position))
+			local lineDist, proj = rayToSegmentDist(aimOrigin, aimDir, b.Position)
+			local inFront = proj >= -1.5 and lineDist <= math.max(C.ReachSize + 9, 13.5)
+			if d <= math.max(C.MossRange + 18, 28) and (inFront or incoming > 22 or spd > 40 or d <= C.ReachSize + 3) then
+				local sc = (inFront and 35 or 0) + ((incoming > 22 or spd > 40) and 20 or 0) + spd * 0.45 - d * 1.4 - lineDist * 1.2
+				if sc > bestScore then bestBall, bestScore, bestSpeed = b, sc, spd end
+			end
+		end
+	end
+	if not bestBall then return end
+	S.nextStop = now + 0.05
+	local perp = Vector3.new(-aimDir.Z, 0, aimDir.X)
+	local sign = (S.requests % 2 == 0) and 1 or -1
+	local deflect = F.unit(perp * sign * 0.92 + aimDir * 0.25)
+	F.faceFlat(bestBall.Position, 0.65)
+	local anchor = F.bound(aimOrigin + aimDir * 2.4 + perp * sign * 1.2)
+	F.chargeAndTouch(bestBall, "Dribble", 0.03, F.bound(Vector3.new(anchor.X, aimOrigin.Y - 2.4, anchor.Z)), false)
+	pcall(function() bestBall.AssemblyLinearVelocity = deflect * 2; bestBall.AssemblyAngularVelocity = Vector3.zero end)
+	F.message(string.format("STOP [T]: %.0f", bestSpeed))
 end
 
 function F.moss(now)
-    if not C.Moss then
-        S.mossRequest = nil
-        return false
-    end
+	if not C.Moss or not S.root then return false end
+	if not (S.goal and S.goal.Parent) then F.world() end
+	local ball = F.closest(C.MossRange, false)
+	if not ball then
+		S.mossCharge = {}
+		F.message(now < S.goalHoldUntil and "Moss: goal hold" or string.format("Moss %.1f", C.MossRange))
+		return false
+	end
+	local scored, reason = F.isBallScored(ball, now)
+	if scored then S.mossCharge[ball] = nil; F.message("Moss skip: " .. tostring(reason)); return false end
 
-    local reason = F.blocked()
-    if reason then
-        F.message("Moss ON: " .. reason)
-        return false
-    end
+	local chargeState = S.mossCharge[ball]
+	if not chargeState then
+		S.mossCharge[ball] = now + C.MossChargeTime
+		F.triggerKickAnim("Shoot", "charge")
+		F.faceFlat(ball.Position, 0.45)
+		F.message("Moss: CHARGING")
+		return false
+	end
 
-    if not (S.goal and S.goal.Parent) then
-        F.message("Moss ON: no opponent net • 9 pick field / 8 clear")
-        return false
-    end
+	if now < chargeState then
+		F.triggerKickAnim("Shoot", "charge")
+		F.faceFlat(ball.Position, 0.35)
+		F.message("Moss: CHARGING")
+		return false
+	end
 
-    local ball = F.closest(C.MossRange, false)
+	S.mossCharge[ball] = nil
+	local inAir = F.isBallAirborne(ball)
+	local target = F.shotTarget(ball) or F.bound(ball.Position + F.intent() * 8 - Vector3.new(0, 6.5, 0))
+	if C.GroundOnly and inAir then target = Vector3.new(target.X, S.root.Position.Y - 7.5, target.Z) end
+	local lift = not (C.GroundOnly and inAir) and (target.Y - S.root.Position.Y > 0.05)
 
-    if not ball then
-        S.mossRequest = nil
-        F.message(string.format(
-            "Moss ON: waiting for ball within %.1f studs",
-            C.MossRange
-        ))
-        return false
-    end
-
-    F.stop()
-    S.finish, S.phase, S.phaseBall = nil, "IDLE", nil
-
-    local toward = F.unit(F.flat(S.goal.Position - ball.Position))
-    local speed = F.flat(ball.AssemblyLinearVelocity):Dot(toward)
-
-    if speed > 22 then
-        F.message("Moss: ball traveling toward opponent net")
-        return true
-    end
-
-    local pending = S.mossRequest
-
-    if pending and pending.ball == ball
-        and now - pending.at < 0.14 + math.min(S.ping, 0.12) then
-        F.message("Moss: shot requested • waiting for ball response")
-        return true
-    end
-
-    local target = F.shotTarget(ball)
-
-    local ok, message = F.send(
-        ball, "Shoot", 1, target,
-        target and target.Y - S.root.Position.Y > 0.05
-    )
-
-    if ok then
-        S.mossRequest = {ball = ball, at = now}
-    end
-
-    F.message(
-        ok and ("Moss: full-power shot toward " .. S.goal.Name)
-        or ("Moss ON: " .. message)
-    )
-
-    return true
+	F.triggerKickAnim("Shoot", "release")
+	if F.send(ball, "Shoot", 1, target, lift, true) then
+		S.mossBallLock[ball] = now + 0.55
+		F.message(inAir and C.GroundOnly and "Moss: SLAM RELEASE" or "Moss: RELEASE")
+	end
+	return true
 end
 
-function F.autoTouch(now)
-    if not C.AutoTouch or not C.Reach or F.blocked() then
-        S.contact = nil
-        return
-    end
-
-    local ball, distance = F.closest(C.ReachSize + 0.75, false)
-    local contact = S.contact
-
-    if contact and contact.ball and contact.ball.Parent == S.folder then
-        local oldDistance = (
-            contact.ball.Position - S.root.Position
-            + Vector3.new(0, 0.25, 0)
-        ).Magnitude
-
-        if oldDistance <= C.ReachSize + 0.75 then
-            ball, distance = contact.ball, oldDistance
-        end
-    end
-
-    if not ball then
-        S.contact = nil
-        return
-    end
-
-    if not contact or contact.ball ~= ball then
-        contact = {
-            ball = ball,
-            inside = false,
-            pending = false,
-        }
-        S.contact = contact
-    end
-
-    if distance > C.ReachSize + 0.75 then
-        S.contact = nil
-        return
-    end
-
-    local higher = C.Moss or C.Dribble or S.finish
-        or C.Mode ~= "SMART"
-
-    if higher or S.manualDown or now < S.manualUntil then
-        contact.inside = distance <= C.ReachSize
-        contact.pending = false
-        return
-    end
-
-    if distance <= C.ReachSize and not contact.inside then
-        contact.inside = true
-        contact.pending = true
-        contact.entered = now
-    end
-
-    if not contact.pending then return end
-
-    if distance > C.ReachSize or now - contact.entered > 0.3 then
-        contact.pending = false
-        return
-    end
-
-    if now - (S.lastContactTap or -100) < 0.35 then return end
-
-    local direction = F.manualMove()
-        and F.unit(F.flat(S.humanoid.MoveDirection))
-        or F.unit(F.flat(S.root.CFrame.LookVector))
-
-    if direction.Magnitude < 0.01 then
-        direction = F.unit(F.flat(S.root.CFrame.LookVector))
-    end
-
-    if direction.Magnitude < 0.01 then return end
-
-    if F.flat(ball.AssemblyLinearVelocity):Dot(direction) > 9 then
-        contact.pending = false
-        return
-    end
-
-    local target = F.bound(ball.Position + direction * 1.7)
-
-    if F.send(ball, "Dribble", 0.09, target, false) then
-        contact.pending = false
-        S.lastContactTap = now
-        F.message("Auto Touch: one controlled contact tap")
-    end
-end
-
-function F.combo(ball, direction, now, reach)
-    if S.phaseBall and S.phaseBall ~= ball then
-        S.phase, S.phaseBall = "IDLE", nil
-    end
-
-    local height = ball.Position.Y - S.root.Position.Y
-    local vy = ball.AssemblyLinearVelocity.Y
-
-    if S.phase == "LIFT" then
-        if ball.Position.Y > S.startY + 0.45 then S.rose = true end
-
-        if now - S.phaseAt > 1.2 + S.ping then
-            S.phase, S.phaseBall, S.lastTrick = "IDLE", nil, now
-            return false
-        end
-
-        if S.rose and vy <= 1
-            and now - S.phaseAt > 0.16
-            and height < 3.6 then
-
-            local target = F.bound(ball.Position + direction * 2.4)
-
-            if F.send(ball, "Dribble", 0.10, target, false) then
-                S.phase, S.phaseAt, S.lastTrick = "RECOVER", now, now
-            end
-        end
-
-        return true
-    elseif S.phase == "RECOVER" then
-        if now - S.phaseAt < 0.22 + S.ping then return true end
-        S.phase, S.phaseBall = "IDLE", nil
-    end
-
-    local wantsPop = C.Juggle or C.Trick == "ALWAYS"
-        or (C.Trick == "SMART" and S.pressure < 4)
-
-    if wantsPop and now - S.lastTrick > 0.8 + S.ping
-        and math.abs(vy) < 8 and height < 1.2 then
-
-        local lift = C.Juggle and 3.4 or 2
-        local target = F.bound(ball.Position + direction * 2.4)
-            + Vector3.new(0, lift + 2.2, 0)
-
-        if F.send(
-            ball, "Dribble",
-            C.Juggle and 0.21 or 0.18,
-            target, true
-        ) then
-            S.phase = "LIFT"
-            S.phaseBall = ball
-            S.phaseAt = now
-            S.startY = ball.Position.Y
-            S.rose = false
-            S.lastTrick = now
-
-            F.message(
-                C.Juggle and "Juggle: lift and recover"
-                or "Evasion: pop and recover"
-            )
-            return true
-        end
-    end
-
-    if C.Air and height > 0.5 and height < 3.6 and vy < -1 then
-        if F.send(
-            ball, "Dribble", 0.10,
-            F.bound(ball.Position + direction * 2),
-            false
-        ) then
-            F.message("Air control: descending-ball touch")
-            return true
-        end
-    end
-
-    return false
-end
-
-function F.finish(now)
-    local finish = S.finish
-    if not finish then return false end
-
-    if not finish.ball.Parent or finish.ball.Parent ~= S.folder
-        or now - finish.at > 1.7 + S.ping then
-        S.finish = nil
-        return false
-    end
-
-    local ball = finish.ball
-    local distance = (ball.Position - S.root.Position).Magnitude
-
-    if distance > (C.Reach and C.ReachSize or 3.5) then
-        F.message("Finish: waiting for ball to return")
-        return true
-    end
-
-    if finish.phase == "START" then
-        local direction = F.intent(false)
-        local target = ball.Position + direction * 2.5
-            + Vector3.new(0, 5.2, 0)
-
-        if F.send(ball, "Dribble", 0.20, target, true) then
-            finish.phase = "LIFT"
-            finish.startY = ball.Position.Y
-            finish.liftAt = now
-        end
-    else
-        if ball.Position.Y > finish.startY + 0.45 then
-            finish.rose = true
-        end
-
-        if finish.rose and ball.AssemblyLinearVelocity.Y <= 1
-            and now - finish.liftAt > 0.18 then
-
-            local target = F.shotTarget(ball)
-
-            if F.send(
-                ball, "Shoot", 1, target,
-                target and target.Y - S.root.Position.Y > 0.05
-            ) then
-                S.finish = nil
-                F.message("Finish: shot requested")
-            end
-        end
-    end
-
-    return true
+function F.combo(ball, dir, now)
+	local h = ball.Position.Y - S.root.Position.Y
+	local vy = ball.AssemblyLinearVelocity.Y
+	if C.GroundOnly and (h > 1.4 or vy > 4) then
+		F.triggerKickAnim("Dribble", "release")
+		F.send(ball, "Dribble", 0.08, ball.Position + dir * 1.2 - Vector3.new(0, 7.5, 0), false, true)
+		return true
+	end
+	local wantsPop = C.Juggle or C.Trick == "ALWAYS" or (C.Trick == "SMART" and S.pressure < 4)
+	if wantsPop and now - S.lastTrick > 0.65 and math.abs(vy) < 8 and h < 1.2 then
+		F.triggerKickAnim("Dribble", "release")
+		if F.send(ball, "Dribble", 0.16, F.bound(ball.Position + dir * 1.8) + Vector3.new(0, 3.6, 0), true, false) then
+			S.lastTrick = now
+			return true
+		end
+	end
+	return false
 end
 
 function F.control(now, dt)
-    if not C.Dribble and not S.finish and C.Mode == "SMART" then
-        F.stop()
-        return
-    end
-
-    local reason = F.blocked()
-    if reason then
-        F.stop()
-        F.message(reason)
-        return
-    end
-
-    if S.manualDown or now < S.manualUntil then
-        F.stop()
-        F.message("manual charge has priority")
-        return
-    end
-
-    if F.finish(now) then F.stop() return end
-
-    local ball, distance = F.closest(C.Chase)
-
-    if not ball then
-        S.ball = nil
-        F.stop()
-        F.message(
-            S.folder and "Dribble: waiting for ball"
-            or "waiting for workspace.Footballs"
-        )
-        return
-    end
-
-    S.ball = ball
-
-    local moving = F.manualMove()
-    local forward = F.intent(moving)
-
-    if distance > (C.Reach and C.ReachSize or 3.5) and not moving then
-        forward = F.unit(F.flat(
-            F.intercept(ball) - S.root.Position
-        ))
-    end
-
-    local direction = F.plan(ball, forward, now)
-    local reach = C.Reach and C.ReachSize or 3.5
-
-    local target = distance > reach
-        and F.bound(S.root.Position + direction * 5)
-        or F.bound(ball.Position + direction * 1.6)
-
-    local chase = F.unit(F.flat(target - S.root.Position))
-
-    if C.Dribble and C.Walk and not moving
-        and chase.Magnitude > 0.01 then
-
-        local alpha = 1 - math.exp(-12 * dt)
-        S.drive = F.unit(S.drive * (1 - alpha) + chase * alpha)
-        S.driving = true
-    else
-        F.stop()
-    end
-
-    if distance > reach then
-        F.message("Dribble: intercepting moving ball")
-        return
-    end
-
-    if not C.Dribble then
-        if F.send(
-            ball, "Dribble", 0.12,
-            F.bound(ball.Position + direction * 2.8),
-            false
-        ) then
-            F.message(C.Mode .. " touch assist")
-        end
-        return
-    end
-
-    if F.combo(ball, direction, now, reach) then return end
-
-    local velocity = F.flat(ball.AssemblyLinearVelocity)
-    local relative = velocity - F.flat(S.root.AssemblyLinearVelocity)
-    local escaping = relative:Dot(direction) > 7
-        or relative:Dot(direction) < -4
-
-    local need = distance < 2.8 or velocity.Magnitude < 6
-        or S.pressure < 9 or escaping or velocity:Dot(direction) < 0
-
-    if not need then
-        F.message("Dribble: matching ball pace")
-        return
-    end
-
-    local stride = S.pressure < 7 and 2.2 or 3.6
-    local power = math.clamp(
-        0.11 + (stride - 2.2) * 0.025
-            + math.min(S.ping, 0.2) * 0.07,
-        0.09, 0.18
-    )
-
-    local touchTarget = F.bound(ball.Position + direction * stride)
-
-    if C.Avoid and S.pressure < 6 and S.threat then
-        local away = F.unit(F.flat(
-            S.root.Position - F.enemyAt(
-                S.threat, math.min(S.ping + 0.08, 0.35)
-            )
-        ))
-
-        local shield = S.root.Position
-            + direction * 0.8 + away * 2.1
-
-        touchTarget = F.bound(Vector3.new(
-            shield.X, ball.Position.Y, shield.Z
-        ))
-
-        power = math.min(power, 0.12)
-    end
-
-    if F.send(ball, "Dribble", power, touchTarget, false) then
-        F.message("Dribble: " .. S.move)
-    end
+	if not C.Dribble or not S.root or not S.humanoid then F.stop(); return end
+	local ball, dist = F.closest(C.Chase)
+	if not ball then S.ball = nil; F.stop(); return end
+	S.ball = ball
+	local dir = F.plan(ball, F.intent(), now)
+	local reach = C.Reach and C.ReachSize or 4.2
+	if now >= S.nextWeave then S.weaveDir = -S.weaveDir; S.nextWeave = now + 0.13 end
+	local side = Vector3.new(-dir.Z, 0, dir.X) * S.weaveDir
+	local chasePos = F.bound(F.intercept(ball) + (dist <= reach + 2.5 and side * 2.2 or Vector3.zero) - dir * 0.7)
+	local delta = F.flat(chasePos - S.root.Position)
+	local chase = F.unit(delta)
+	if chase.Magnitude > 0.01 then
+		S.drive, S.driving = chase, true
+		pcall(function()
+			S.humanoid:Move(chase, false)
+			S.humanoid:MoveTo(chasePos)
+		end)
+		F.faceFlat(ball.Position + side * 1.1, math.clamp(dt * 18, 0, 1))
+	end
+	if dist > reach + 1.2 or F.combo(ball, dir, now) then return end
+	local closeTarget = S.root.Position + dir * 1.05 + side * 1.55
+	local yDrop = C.GroundOnly and (F.isBallAirborne(ball) and -7.5 or -2.2) or 0
+	F.triggerKickAnim("Dribble", "release")
+	F.send(ball, "Dribble", 0.05, F.bound(Vector3.new(closeTarget.X, ball.Position.Y + yDrop, closeTarget.Z)), false, true)
 end
 
--- Visible V2 interface.
+function F.updateGoalieHB(dt)
+	if not C.GoalieHB or not S.root then F.restoreGoalieHB(); return end
+	if not (S.ownGoal and S.ownGoal.Parent) then F.world() end
+	local ownGoal = S.ownGoal
+	if not (ownGoal and ownGoal.Parent) then F.restoreGoalieHB(); return end
+
+	if S.goalieTarget ~= ownGoal then
+		F.restoreGoalieHB()
+		S.goalieTarget, S.goalieSavedSize = ownGoal, ownGoal.Size
+	end
+
+	local incoming, insideBox, threatBall = false, false, nil
+	local boxHalf = ownGoal.Size * 0.5 + Vector3.new(4.5, 4.0, 4.5)
+	local clearDir = S.goal and S.goal.Parent and F.unit(F.flat(S.goal.Position - ownGoal.Position)) or F.unit(F.flat(ownGoal.CFrame.LookVector))
+	if clearDir.Magnitude < 0.05 then clearDir = F.unit(F.flat(S.root.Position - ownGoal.Position)) end
+
+	for b in pairs(S.balls) do
+		if b.Parent == S.folder and not b.Anchored then
+			local lp = ownGoal.CFrame:PointToObjectSpace(b.Position)
+			if math.abs(lp.X) <= boxHalf.X and math.abs(lp.Y) <= boxHalf.Y and math.abs(lp.Z) <= boxHalf.Z then
+				insideBox, incoming, threatBall = true, true, b
+				break
+			end
+			local vel = b.AssemblyLinearVelocity
+			if vel.Magnitude > 12 then
+				local toGoal = ownGoal.Position - b.Position
+				local dist = toGoal.Magnitude
+				if dist < 50 then
+					local app = vel:Dot(F.unit(toGoal))
+					if app > 10 then
+						local projLp = ownGoal.CFrame:PointToObjectSpace(b.Position + vel * math.clamp(dist / math.max(app, 1), 0, 0.72))
+						local h = ownGoal.Size * 0.5 + Vector3.new(8.5, 6.0, 8.5)
+						if math.abs(projLp.X) <= h.X and math.abs(projLp.Y) <= h.Y and math.abs(projLp.Z) <= h.Z then
+							incoming, threatBall = true, b
+							break
+						end
+					end
+				end
+			end
+		end
+	end
+
+	S.goalieSaving = incoming
+	S.goalieCurrentScale += ((incoming and 2.1 or 1) - S.goalieCurrentScale) * math.clamp(dt * 16, 0, 1)
+	local base = S.goalieSavedSize
+	local skinny = Vector3.new(math.max(base.X * 0.92, 1), math.max(base.Y * 0.92, 1), math.max(base.Z * 0.35, 0.65))
+	local expanded = Vector3.new(base.X * (1 + (S.goalieCurrentScale - 1) * 0.65), base.Y * (1 + (S.goalieCurrentScale - 1) * 0.5), math.max(base.Z * 0.35, 0.65) * S.goalieCurrentScale)
+	local applied = incoming and expanded or skinny
+	pcall(function() if ownGoal.Size ~= applied then ownGoal.Size = applied end end)
+
+	if S.goalieBox then
+		S.goalieBox.Adornee, S.goalieBox.Visible = ownGoal, true
+		S.goalieBox.LineThickness = incoming and 0.06 or 0.03
+	end
+
+	local now = os.clock()
+	if incoming and threatBall and (S.root.Position - ownGoal.Position).Magnitude < 46 and now >= S.nextGkSave then
+		S.nextGkSave = now + 0.06
+		local guardPos = F.bound(ownGoal.Position + clearDir * 3.2)
+		pcall(function()
+			S.humanoid:MoveTo(guardPos)
+		end)
+		F.faceFlat(threatBall.Position, 0.55)
+		if insideBox or (threatBall.Position - S.root.Position).Magnitude < 12 then
+			local clearTarget = F.bound(ownGoal.Position + clearDir * 24 - Vector3.new(0, 4, 0))
+			F.chargeAndTouch(threatBall, "Dribble", 0.35, clearTarget, false)
+			pcall(function()
+				threatBall.AssemblyLinearVelocity = clearDir * 38 + Vector3.new(0, 4, 0)
+			end)
+		end
+	end
+end
 
 local COLORS = {
-    BG = Color3.fromRGB(10, 17, 27),
-    Top = Color3.fromRGB(16, 31, 43),
-    Off = Color3.fromRGB(36, 51, 69),
-    On = Color3.fromRGB(17, 130, 90),
-    Text = Color3.fromRGB(240, 247, 255),
-    Dim = Color3.fromRGB(159, 180, 199),
-    Edge = Color3.fromRGB(58, 214, 171),
+	BG = Color3.fromRGB(10, 17, 27), Top = Color3.fromRGB(16, 31, 43),
+	Off = Color3.fromRGB(36, 51, 69), On = Color3.fromRGB(17, 130, 90),
+	Danger = Color3.fromRGB(175, 42, 48),
+	Text = Color3.fromRGB(240, 247, 255), Dim = Color3.fromRGB(159, 180, 199),
 }
 
 function F.new(class, props, parent)
-    local item = Instance.new(class)
-    for key, value in pairs(props) do item[key] = value end
-    item.Parent = parent
-    return item
+	local item = Instance.new(class)
+	for k, v in pairs(props) do item[k] = v end
+	item.Parent = parent
+	return item
 end
 
-function F.uiConnect(signal, callback)
-    local connection = signal:Connect(callback)
-    table.insert(S.uiConnections, connection)
-    return connection
+function F.uiConnect(signal, cb) local c = signal:Connect(cb); table.insert(S.uiConnections, c); return c end
+
+function F.syncVisuals()
+	local hasRoot = S.root ~= nil and S.root.Parent ~= nil
+	local showCircle = C.Moss and hasRoot
+	if S.mossCircle then
+		S.mossCircle.Transparency = showCircle and 0.72 or 1
+		if hasRoot then
+			local d = C.MossRange * 2
+			S.mossCircle.Size = Vector3.new(0.14, d, d)
+			S.mossCircle.CFrame = CFrame.new(S.root.Position.X, S.root.Position.Y - 2.65, S.root.Position.Z) * CFrame.Angles(0, 0, math.rad(90))
+		end
+	end
+	if S.mossRing then S.mossRing.Visible, S.mossRing.Radius, S.mossRing.Adornee = showCircle, C.MossRange, hasRoot and S.root or nil end
+	if S.sphere then S.sphere.Adornee, S.sphere.Radius, S.sphere.Transparency, S.sphere.Visible = S.root, C.MossRange, C.Moss and 0.90 or 0.98, C.Preview and hasRoot end
+	if S.preview then S.preview.Adornee, S.preview.Size, S.preview.Visible = S.root, Vector3.new(C.ReachSize, C.ReachSize, C.ReachSize), C.Preview and hasRoot end
+	if S.ballBox then
+		local b = S.ball or select(1, F.closest(C.Chase, false))
+		S.ballBox.Adornee = (C.Preview and b and b.Parent) and b or nil
+		S.ballBox.Visible = S.ballBox.Adornee ~= nil
+	end
 end
 
-function F.toggleMoss()
-    local wanted = not C.Moss
-    S.focused = true
-    S.toggleCount += 1
-    S.mossRequest = nil
-
-    F.character()
-    F.blocked()
-
-    C.Moss = wanted
-    S.mossMessage = nil
-    S.nextWorld, S.nextBalls, S.nextEnemies = 0, 0, 0
-
-    if C.Moss then F.reset() end
-
-    F.message(
-        C.Moss and "Moss ON: waiting for ball and net"
-        or "Moss OFF"
-    )
-    F.hud()
+function F.setMoss(wanted)
+	S.toggleCount += 1
+	C.Moss, C.Preview = wanted, wanted and true or C.Preview
+	S.nextWorld, S.nextBalls, S.nextEnemies = 0, 0, 0
+	F.reset()
+	F.message(C.Moss and "Moss ON" or "Moss OFF")
+	F.syncVisuals()
+	if C.Moss then F.moss(os.clock()) end
+	F.hud()
 end
 
-function F.clickMoss()
-    local box = Input:GetFocusedTextBox()
-    if box then
-        pcall(function() box:ReleaseFocus() end)
-    end
-
-    S.inputText = "MOSS BUTTON CLICKED"
-    S.inputWarningUntil = nil
-    S.focused = true
-    F.toggleMoss()
+function F.toggleMoss() F.setMoss(not C.Moss) end
+function F.toggleGoalieHB()
+	C.GoalieHB = not C.GoalieHB
+	if not C.GoalieHB then F.restoreGoalieHB(); F.message("GK Bot OFF") else S.nextWorld = 0; F.message("GK Bot ON") end
+	F.save(); F.hud()
 end
-
-function F.mossKey(key, isDown)
-    if not S.alive
-        or (key ~= Enum.KeyCode.G and key ~= Enum.KeyCode.H) then
-        return
-    end
-
-    if not isDown then
-        S.mossKeys[key] = nil
-        return
-    end
-
-    if S.mossKeys[key] then return end
-
-    S.mossKeys[key] = true
-    S.focused = true
-
-    if Input:GetFocusedTextBox() then
-        S.inputText = key.Name .. " RECEIVED • chat/text box is focused"
-        S.inputWarningUntil = os.clock() + 3
-        F.hud()
-        return
-    end
-
-    S.inputText = key.Name
-        .. " RECEIVED • toggle #"
-        .. tostring(S.toggleCount + 1)
-
-    S.inputWarningUntil = nil
-    F.toggleMoss()
-    S.mossKeys[key] = true
-end
-
-function F.toggleDribble()
-    local wanted = not C.Dribble
-    F.character()
-    F.blocked()
-
-    C.Dribble = wanted
-    F.reset()
-    F.message(C.Dribble and "Dribble ON" or "Dribble OFF")
-    F.hud()
-end
-
-function F.startFinish()
-    if S.finish then
-        S.finish = nil
-        F.message("Finish cancelled")
-        return
-    end
-
-    local reason = F.blocked()
-    if reason then F.message(reason) return end
-
-    F.world()
-
-    local ball = F.closest(C.Reach and C.ReachSize or 3.5)
-
-    if not ball or not S.goal
-        or F.flat(S.goal.Position - S.root.Position).Magnitude > 65 then
-        F.message("Finish: bring ball within reach near the opponent net")
-        return
-    end
-
-    C.Moss = false
-    S.mossMessage = nil
-    F.stop()
-
-    S.finish = {
-        ball = ball,
-        at = os.clock(),
-        phase = "START",
-    }
-end
-
-function F.change(key, amount, low, high)
-    C[key] = math.clamp(
-        math.floor((C[key] + amount) * 10 + 0.5) / 10,
-        low, high
-    )
-
-    S.nextBalls = 0
-    F.save()
-    F.hud()
-end
-
-function F.toggleUi()
-    if S.panel then
-        S.closed = not S.closed
-        S.panel.Visible = not S.closed
-        S.open.Visible = S.closed
-    end
-end
-
-function F.armInspector()
-    S.inspect = not S.inspect
-
-    if S.inspect then
-        S.advanced = true
-        F.showAdvanced()
-    end
-
-    F.message(
-        S.inspect
-            and "9: click any world part to inspect/select its field"
-            or "Selection cancelled"
-    )
-end
-
-function F.clearInspection()
-    S.selectedField, S.selectedGoal = nil, nil
-    S.inspectedPart, S.inspect = nil, false
-    S.nextWorld = 0
-
-    F.message("Selection cleared: automatic field and goal")
-    F.hud()
-end
-
-function F.layoutY(y)
-    return y >= 92 and y + 36 or y
-end
-
-function F.showAdvanced()
-    if not S.body then return end
-
-    S.body.CanvasSize = UDim2.fromOffset(
-        0, S.advanced and 841 or 601
-    )
-
-    for _, widget in ipairs(S.advancedWidgets) do
-        widget.Visible = S.advanced == true
-    end
-end
+function F.toggleDribble() C.Dribble = not C.Dribble; F.reset(); F.message(C.Dribble and "Walk+Dribble ON" or "OFF"); F.hud() end
+function F.change(key, amt, lo, hi) C[key] = math.clamp(math.floor((C[key] + amt) * 10 + 0.5) / 10, lo, hi); S.nextBalls = 0; F.save(); F.syncVisuals(); F.hud() end
+function F.toggleUi() if S.panel then S.closed = not S.closed; S.panel.Visible, S.open.Visible = not S.closed, S.closed end end
 
 function F.mountUI()
-    local gui = player:FindFirstChild("PlayerGui")
-    if not gui then return end
-
-    for _, connection in ipairs(S.uiConnections or {}) do
-        connection:Disconnect()
-    end
-
-    S.uiConnections = {}
-    S.uiReady = false
-
-    if S.ui then
-        pcall(function() S.ui:Destroy() end)
-    end
-
-    for _, old in ipairs(gui:GetChildren()) do
-        if old:IsA("ScreenGui") and (
-            old.Name == "AXION_SmartTouch"
-            or old.Name == "AXION_Advanced"
-            or old.Name == "AXION_Standalone"
-        ) then
-            old:Destroy()
-        end
-    end
-
-    local connect = F.uiConnect
-    S.buttons, S.labels, S.advancedWidgets = {}, {}, {}
-
-    S.ui = F.new("ScreenGui", {
-        Name = "AXION_SmartTouch",
-        ResetOnSpawn = false,
-        DisplayOrder = 900,
-        IgnoreGuiInset = false,
-        ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
-    }, gui)
-
-    local frame = F.new("Frame", {
-        Name = "Window",
-        Size = UDim2.fromOffset(294, S.collapsed and 38 or 510),
-        Position = S.windowPosition or UDim2.new(0, 16, 0.16, 0),
-        BackgroundColor3 = COLORS.BG,
-        BorderSizePixel = 0,
-        Active = true,
-        ClipsDescendants = true,
-        Visible = not S.closed,
-    }, S.ui)
-
-    S.panel = frame
-
-    F.new("UICorner", {
-        CornerRadius = UDim.new(0, 9),
-    }, frame)
-
-    S.edge = F.new("UIStroke", {
-        Color = COLORS.Edge,
-        Transparency = 0.05,
-        Thickness = 2,
-    }, frame)
-
-    local header = F.new("Frame", {
-        Size = UDim2.new(1, 0, 0, 38),
-        BackgroundColor3 = COLORS.Top,
-        BorderSizePixel = 0,
-        Active = true,
-    }, frame)
-
-    F.new("TextLabel", {
-        Position = UDim2.fromOffset(11, 0),
-        Size = UDim2.fromOffset(180, 37),
-        BackgroundTransparency = 1,
-        Font = Enum.Font.GothamBold,
-        TextSize = 13,
-        TextColor3 = COLORS.Text,
-        TextXAlignment = Enum.TextXAlignment.Left,
-        Text = "AXION • MOSS FIX V2",
-    }, header)
-
-    local function headerButton(text, x, callback)
-        local button = F.new("TextButton", {
-            Position = UDim2.fromOffset(x, 6),
-            Size = UDim2.fromOffset(27, 26),
-            BackgroundColor3 = COLORS.Off,
-            BorderSizePixel = 0,
-            Text = text,
-            TextColor3 = COLORS.Text,
-            Font = Enum.Font.GothamBold,
-            TextSize = 14,
-        }, header)
-
-        F.new("UICorner", {
-            CornerRadius = UDim.new(0, 5),
-        }, button)
-
-        connect(button.Activated, callback)
-    end
-
-    headerButton("⋯", 199, function()
-        S.advanced = not S.advanced
-        F.showAdvanced()
-    end)
-
-    headerButton("−", 229, function()
-        S.collapsed = not S.collapsed
-        frame.Size = UDim2.fromOffset(294, S.collapsed and 38 or 510)
-        S.body.Visible = not S.collapsed
-    end)
-
-    headerButton("×", 259, F.toggleUi)
-
-    S.mossHero = F.new("TextButton", {
-        Name = "MossPrimary",
-        Position = UDim2.fromOffset(10, 43),
-        Size = UDim2.fromOffset(274, 52),
-        BackgroundColor3 = COLORS.Off,
-        BorderSizePixel = 0,
-        Text = "MOSS OFF • H / G\nClick here to enable",
-        TextColor3 = COLORS.Text,
-        Font = Enum.Font.GothamBold,
-        TextSize = 12,
-        TextWrapped = true,
-    }, frame)
-
-    F.new("UICorner", {
-        CornerRadius = UDim.new(0, 8),
-    }, S.mossHero)
-
-    connect(S.mossHero.Activated, F.clickMoss)
-
-    S.inputLabel = F.new("TextLabel", {
-        Name = "InputFeedback",
-        Position = UDim2.fromOffset(10, 99),
-        Size = UDim2.fromOffset(274, 18),
-        BackgroundTransparency = 1,
-        Text = S.inputText,
-        Font = Enum.Font.Gotham,
-        TextSize = 10,
-        TextColor3 = COLORS.Edge,
-        TextTruncate = Enum.TextTruncate.AtEnd,
-    }, frame)
-
-    local body = F.new("ScrollingFrame", {
-        Name = "Body",
-        Position = UDim2.fromOffset(0, 124),
-        Size = UDim2.new(1, 0, 1, -126),
-        BorderSizePixel = 0,
-        BackgroundTransparency = 1,
-        ScrollBarThickness = 3,
-        ScrollBarImageColor3 = COLORS.Edge,
-        ScrollingDirection = Enum.ScrollingDirection.Y,
-        CanvasSize = UDim2.fromOffset(0, 601),
-    }, frame)
-
-    S.body = body
-    body.Visible = not S.collapsed
-
-    local function label(text, y, height, tint)
-        return F.new("TextLabel", {
-            Position = UDim2.fromOffset(10, F.layoutY(y)),
-            Size = UDim2.fromOffset(274, height),
-            BackgroundTransparency = 1,
-            Text = text,
-            TextColor3 = tint or COLORS.Dim,
-            Font = Enum.Font.Gotham,
-            TextSize = 10,
-            TextXAlignment = Enum.TextXAlignment.Left,
-            TextTruncate = Enum.TextTruncate.AtEnd,
-        }, body)
-    end
-
-    local function button(name, text, x, y, width, callback)
-        local item = F.new("TextButton", {
-            Name = name,
-            Position = UDim2.fromOffset(x, F.layoutY(y)),
-            Size = UDim2.fromOffset(width, 29),
-            BackgroundColor3 = COLORS.Off,
-            BorderSizePixel = 0,
-            Text = text,
-            TextColor3 = COLORS.Text,
-            Font = Enum.Font.GothamMedium,
-            TextSize = 11,
-            AutoButtonColor = true,
-        }, body)
-
-        F.new("UICorner", {
-            CornerRadius = UDim.new(0, 6),
-        }, item)
-
-        connect(item.Activated, callback)
-        S.buttons[name] = item
-        return item
-    end
-
-    local function flip(key)
-        C[key] = not C[key]
-
-        if key == "Walk" and not C.Walk then F.stop() end
-        if key == "Air" and C.Air then C.Dribble = true end
-
-        S.nextBalls = 0
-        F.save()
-        F.hud()
-    end
-
-    local function slider(name, title, y, minimum, maximum, step)
-        local caption = label(title, y, 18)
-        y = F.layoutY(y)
-
-        local track = F.new("Frame", {
-            Name = name .. "Track",
-            Position = UDim2.fromOffset(13, y + 26),
-            Size = UDim2.fromOffset(265, 5),
-            BackgroundColor3 = COLORS.Off,
-            BorderSizePixel = 0,
-            Active = true,
-        }, body)
-
-        local fill = F.new("Frame", {
-            Size = UDim2.fromScale(0, 1),
-            BackgroundColor3 = Color3.fromRGB(255, 176, 78),
-            BorderSizePixel = 0,
-        }, track)
-
-        local knob = F.new("TextButton", {
-            Size = UDim2.fromOffset(15, 15),
-            Text = "",
-            BorderSizePixel = 0,
-            BackgroundColor3 = COLORS.Text,
-            AutoButtonColor = false,
-        }, track)
-
-        F.new("UICorner", {
-            CornerRadius = UDim.new(1, 0),
-        }, track)
-
-        F.new("UICorner", {
-            CornerRadius = UDim.new(1, 0),
-        }, knob)
-
-        local active
-
-        local function render()
-            local ratio = math.clamp(
-                (C[name] - minimum) / (maximum - minimum),
-                0, 1
-            )
-
-            caption.Text = string.format("%s  %.1f", title, C[name])
-            fill.Size = UDim2.fromScale(ratio, 1)
-            knob.Position = UDim2.new(ratio, -7, 0.5, -7)
-        end
-
-        local function apply(position)
-            local ratio = math.clamp(
-                (position.X - track.AbsolutePosition.X)
-                    / math.max(track.AbsoluteSize.X, 1),
-                0, 1
-            )
-
-            C[name] = math.clamp(
-                math.floor(
-                    (minimum + ratio * (maximum - minimum))
-                        / step + 0.5
-                ) * step,
-                minimum,
-                maximum
-            )
-
-            if name == "MossHeight" then C.Style = "CUSTOM" end
-            render()
-            F.save()
-        end
-
-        local function begin(input)
-            if input.UserInputType == Enum.UserInputType.MouseButton1
-                or input.UserInputType == Enum.UserInputType.Touch then
-                active = input
-                apply(input.Position)
-            end
-        end
-
-        connect(track.InputBegan, begin)
-        connect(knob.InputBegan, begin)
-
-        connect(Input.InputChanged, function(input)
-            if active and (
-                input == active
-                or input.UserInputType == Enum.UserInputType.MouseMovement
-            ) then
-                apply(input.Position)
-            end
-        end)
-
-        connect(Input.InputEnded, function(input)
-            if active and (
-                input == active
-                or input.UserInputType == active.UserInputType
-            ) then
-                active = nil
-            end
-        end)
-
-        connect(Input.WindowFocusReleased, function()
-            active = nil
-        end)
-
-        S.labels[name] = render
-        render()
-    end
-
-    label("REACH / CONTACT", 3, 16, COLORS.Edge)
-
-    button("Reach", "REACH", 10, 23, 132, function()
-        flip("Reach")
-    end)
-
-    button("Preview", "PREVIEW", 151, 23, 132, function()
-        flip("Preview")
-    end)
-
-    button("Ring", "MOSS SPHERE", 10, 57, 132, function()
-        flip("Ring")
-    end)
-
-    button("Shield", "BODY SHIELD", 151, 57, 132, function()
-        flip("Shield")
-    end)
-
-    button("AutoTouch", "AUTO TOUCH OFF", 10, 91, 132, function()
-        C.AutoTouch = not C.AutoTouch
-        S.contact = nil
-        F.hud()
-    end)
-
-    F.new("TextLabel", {
-        Position = UDim2.fromOffset(151, 91),
-        Size = UDim2.fromOffset(132, 29),
-        BackgroundTransparency = 1,
-        Text = "ONE TAP / CONTACT",
-        TextColor3 = COLORS.Dim,
-        Font = Enum.Font.Gotham,
-        TextSize = 10,
-    }, body)
-
-    S.reachLabel = label("REACH 4.2 (- / =)", 98, 22, COLORS.Edge)
-
-    button("ReachMinus", "−", 151, 92, 60, function()
-        F.change("ReachSize", -0.2, 1, 10)
-    end)
-
-    button("ReachPlus", "+", 218, 92, 65, function()
-        F.change("ReachSize", 0.2, 1, 10)
-    end)
-
-    label("MOSS • G / H ON / OFF", 125, 16, COLORS.Edge)
-
-    slider("MossRange", "BODY SPHERE RADIUS", 145, 2, 18, 0.5)
-    slider("MossHeight", "SHOT HEIGHT", 196, 0, 7.5, 0.5)
-
-    button("Moss", "MOSS [G/H] OFF", 10, 250, 132, F.clickMoss)
-
-    button("Style", "MOSS LOW", 151, 250, 132, function()
-        C.Style = C.Style == "LOW" and "SMART"
-            or (C.Style == "SMART" and "HIGH" or "LOW")
-
-        C.MossHeight = C.Style == "HIGH" and 3
-            or (C.Style == "SMART" and 1 or 0)
-
-        F.save()
-        F.hud()
-    end)
-
-    label("TOUCH • B FAST / U CONTROL", 286, 16)
-
-    button("Boost", "B 120 ms", 10, 305, 132, function()
-        C.Mode = C.Mode == "QUICK" and "SMART" or "QUICK"
-        F.hud()
-    end)
-
-    button("Ultra", "U 300 ms", 151, 305, 132, function()
-        C.Mode = C.Mode == "PRECISE" and "SMART" or "PRECISE"
-        F.hud()
-    end)
-
-    label("DRIBBLE • YOUR MOVEMENT HAS PRIORITY", 341, 16)
-
-    button("Dribble", "DRIBBLE [F]", 10, 360, 132, F.toggleDribble)
-
-    button("Walk", "AUTO WALK", 151, 360, 132, function()
-        flip("Walk")
-    end)
-
-    button("Avoid", "AVOID", 10, 394, 132, function()
-        flip("Avoid")
-    end)
-
-    button("Trick", "TRICK SMART", 151, 394, 132, function()
-        C.Trick = C.Trick == "SMART" and "ALWAYS"
-            or (C.Trick == "ALWAYS" and "OFF" or "SMART")
-
-        S.phase, S.phaseBall = "IDLE", nil
-        F.save()
-        F.hud()
-    end)
-
-    button("Finish", "FINISH [N]", 10, 428, 132, F.startFinish)
-
-    button("Juggle", "JUGGLE [5]", 151, 428, 132, function()
-        C.Juggle = not C.Juggle
-        if C.Juggle then C.Dribble = true end
-        F.hud()
-    end)
-
-    button("Air", "AIR HELPER", 10, 462, 132, function()
-        flip("Air")
-    end)
-
-    button("Rebind", "DRIBBLE KEY", 151, 462, 132, function()
-        S.rebind = true
-        F.message("Press a key • Escape cancels")
-    end)
-
-    S.fieldLabel = label("FIELD: checking", 502, 14, COLORS.Edge)
-    S.statsLabel = label("", 518, 14)
-    S.statusLabel = label("Ready", 537, 25)
-    S.statusLabel.TextWrapped = true
-    S.statusLabel.TextTruncate = Enum.TextTruncate.None
-
-    table.insert(S.advancedWidgets,
-        label("INSPECT FIELD • 9 PICK / 8 CLEAR", 565, 17, COLORS.Edge)
-    )
-
-    table.insert(S.advancedWidgets,
-        button("Inspect", "9 PICK PART", 10, 585, 132, F.armInspector)
-    )
-
-    table.insert(S.advancedWidgets,
-        button("Clear", "8 CLEAR", 151, 585, 132, F.clearInspection)
-    )
-
-    S.inspectName = label("NAME: none", 623, 15, COLORS.Text)
-    S.inspectMeta = label("CLASS / FIELD / GOAL: --", 642, 15)
-    S.inspectPhysical = label("POS / SIZE: --", 661, 15)
-
-    S.inspectPath = F.new("TextLabel", {
-        Position = UDim2.fromOffset(10, F.layoutY(685)),
-        Size = UDim2.fromOffset(274, 95),
-        BackgroundColor3 = COLORS.Top,
-        BackgroundTransparency = 0.32,
-        TextColor3 = COLORS.Dim,
-        Font = Enum.Font.Code,
-        TextSize = 10,
-        TextWrapped = true,
-        TextXAlignment = Enum.TextXAlignment.Left,
-        TextYAlignment = Enum.TextYAlignment.Top,
-    }, body)
-
-    for _, widget in ipairs({
-        S.inspectName, S.inspectMeta,
-        S.inspectPhysical, S.inspectPath,
-    }) do
-        table.insert(S.advancedWidgets, widget)
-    end
-
-    F.showAdvanced()
-
-    S.open = F.new("TextButton", {
-        Name = "OpenButton",
-        Visible = S.closed == true,
-        Size = UDim2.fromOffset(60, 27),
-        Position = UDim2.fromOffset(12, 112),
-        Text = "AXION",
-        BackgroundColor3 = COLORS.Top,
-        TextColor3 = COLORS.Text,
-        Font = Enum.Font.GothamBold,
-        TextSize = 11,
-        BorderSizePixel = 0,
-    }, S.ui)
-
-    connect(S.open.Activated, F.toggleUi)
-
-    local dragging, start, origin
-
-    connect(header.InputBegan, function(input)
-        if input.UserInputType == Enum.UserInputType.MouseButton1
-            or input.UserInputType == Enum.UserInputType.Touch then
-            dragging = input
-            start = input.Position
-            origin = frame.AbsolutePosition
-        end
-    end)
-
-    connect(Input.InputEnded, function(input)
-        if dragging and (
-            input == dragging
-            or input.UserInputType == dragging.UserInputType
-        ) then
-            dragging = nil
-        end
-    end)
-
-    connect(Input.WindowFocusReleased, function()
-        dragging = nil
-    end)
-
-    connect(Input.InputChanged, function(input)
-        if not dragging or (
-            input ~= dragging
-            and input.UserInputType ~= Enum.UserInputType.MouseMovement
-        ) then
-            return
-        end
-
-        local delta = input.Position - start
-        local camera = World.CurrentCamera
-        local view = camera and camera.ViewportSize
-            or Vector2.new(900, 700)
-
-        frame.Position = UDim2.fromOffset(
-            math.clamp(origin.X + delta.X, 0, math.max(0, view.X - 294)),
-            math.clamp(
-                origin.Y + delta.Y, 0,
-                math.max(0, view.Y - frame.AbsoluteSize.Y)
-            )
-        )
-
-        S.windowPosition = frame.Position
-    end)
-
-    S.uiReady = true
-    F.hud()
+	local gui = player:FindFirstChild("PlayerGui")
+	if not gui then return end
+	for _, c in ipairs(S.uiConnections) do c:Disconnect() end
+	S.uiConnections, S.uiReady = {}, false
+	if S.ui then pcall(function() S.ui:Destroy() end) end
+	local old = gui:FindFirstChild("AXION_SmartTouch"); if old then old:Destroy() end
+	S.buttons, S.labels = {}, {}
+	S.ui = F.new("ScreenGui", { Name = "AXION_SmartTouch", ResetOnSpawn = false, DisplayOrder = 900, ZIndexBehavior = Enum.ZIndexBehavior.Sibling }, gui)
+
+	local bindCard = F.new("Frame", { Position = UDim2.new(0, 12, 0.56, 0), Size = UDim2.fromOffset(172, 108), BackgroundColor3 = COLORS.BG, BackgroundTransparency = 0.14, BorderSizePixel = 0 }, S.ui)
+	F.new("UICorner", { CornerRadius = UDim.new(0, 7) }, bindCard)
+	F.new("UIStroke", { Color = ORANGE, Thickness = 1.2 }, bindCard)
+	S.bindStatus = F.new("TextLabel", { Position = UDim2.fromOffset(8, 6), Size = UDim2.new(1, -16, 1, -12), BackgroundTransparency = 1, Font = Enum.Font.GothamBold, TextSize = 11, TextColor3 = COLORS.Text, TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Top, TextWrapped = true }, bindCard)
+
+	local frame = F.new("Frame", { Name = "Window", Size = UDim2.fromOffset(308, S.collapsed and 38 or 438), Position = S.windowPosition or UDim2.new(0, 16, 0.16, 0), BackgroundColor3 = COLORS.BG, BorderSizePixel = 0, Active = true, Visible = not S.closed }, S.ui)
+	S.panel = frame
+	F.new("UICorner", { CornerRadius = UDim.new(0, 9) }, frame)
+	F.new("UIStroke", { Color = ORANGE, Thickness = 2 }, frame)
+
+	local header = F.new("Frame", { Size = UDim2.new(1, 0, 0, 38), BackgroundColor3 = COLORS.Top, BorderSizePixel = 0, Active = true }, frame)
+	F.new("TextLabel", { Position = UDim2.fromOffset(10, 0), Size = UDim2.fromOffset(165, 38), BackgroundTransparency = 1, Font = Enum.Font.GothamBold, TextSize = 13, TextColor3 = COLORS.Text, TextXAlignment = Enum.TextXAlignment.Left, Text = "AXION • MOSS V2" }, header)
+
+	local function hBtn(txt, x, w, col, cb)
+		local b = F.new("TextButton", { Position = UDim2.fromOffset(x, 6), Size = UDim2.fromOffset(w, 26), BackgroundColor3 = col, BorderSizePixel = 0, Text = txt, TextColor3 = COLORS.Text, Font = Enum.Font.GothamBold, TextSize = 11 }, header)
+		F.new("UICorner", { CornerRadius = UDim.new(0, 5) }, b)
+		F.uiConnect(b.Activated, cb)
+	end
+	hBtn("DESTROY", 174, 56, COLORS.Danger, function() F.cleanup() end)
+	hBtn("−", 236, 28, COLORS.Off, function() S.collapsed = not S.collapsed; frame.Size = UDim2.fromOffset(308, S.collapsed and 38 or 438); S.body.Visible = not S.collapsed end)
+	hBtn("×", 270, 28, COLORS.Off, F.toggleUi)
+
+	S.mossHero = F.new("TextButton", { Position = UDim2.fromOffset(10, 44), Size = UDim2.fromOffset(288, 48), BackgroundColor3 = COLORS.Off, BorderSizePixel = 0, Text = "MOSS OFF • H", TextColor3 = COLORS.Text, Font = Enum.Font.GothamBold, TextSize = 13 }, frame)
+	F.new("UICorner", { CornerRadius = UDim.new(0, 8) }, S.mossHero)
+	F.uiConnect(S.mossHero.Activated, F.toggleMoss)
+
+	local body = F.new("ScrollingFrame", { Position = UDim2.fromOffset(0, 100), Size = UDim2.new(1, 0, 1, -104), BackgroundTransparency = 1, BorderSizePixel = 0, ScrollBarThickness = 3, CanvasSize = UDim2.fromOffset(0, 395) }, frame)
+	S.body = body
+
+	local function btn(name, txt, x, y, w, cb)
+		local b = F.new("TextButton", { Position = UDim2.fromOffset(x, y), Size = UDim2.fromOffset(w, 30), BackgroundColor3 = COLORS.Off, BorderSizePixel = 0, Text = txt, TextColor3 = COLORS.Text, Font = Enum.Font.GothamBold, TextSize = 11 }, body)
+		F.new("UICorner", { CornerRadius = UDim.new(0, 6) }, b)
+		F.uiConnect(b.Activated, cb)
+		S.buttons[name] = b
+	end
+	btn("Reach", "REACH", 10, 6, 139, function() C.Reach = not C.Reach; S.nextBalls = 0; F.hud() end)
+	btn("GoalieHB", "GK BOT [G]", 159, 6, 139, F.toggleGoalieHB)
+	btn("GroundOnly", "GROUND ONLY", 10, 42, 139, function() C.GroundOnly = not C.GroundOnly; F.save(); F.hud() end)
+	btn("Shield", "BODY SHIELD", 159, 42, 139, function() C.Shield = not C.Shield; S.nextBalls = 0; F.hud() end)
+	btn("Dribble", "DRIBBLE+WALK", 10, 78, 139, F.toggleDribble)
+	btn("Stopper", "STOPPER [T]", 159, 78, 139, function() F.ballStopper(os.clock()) end)
+
+	local mossBox = F.new("Frame", { Position = UDim2.fromOffset(10, 118), Size = UDim2.fromOffset(288, 86), BackgroundColor3 = COLORS.Top, BorderSizePixel = 0 }, body)
+	F.new("UICorner", { CornerRadius = UDim.new(0, 8) }, mossBox)
+	F.new("UIStroke", { Color = ORANGE, Thickness = 1.2 }, mossBox)
+	S.mossSizeLbl = F.new("TextLabel", { Position = UDim2.fromOffset(10, 6), Size = UDim2.fromOffset(175, 20), BackgroundTransparency = 1, Text = "MOSS SIZE: 6.5", TextColor3 = ORANGE, Font = Enum.Font.GothamBold, TextSize = 12, TextXAlignment = Enum.TextXAlignment.Left }, mossBox)
+
+	local function presetBtn(label, val, x)
+		local p = F.new("TextButton", { Position = UDim2.fromOffset(x, 6), Size = UDim2.fromOffset(29, 20), BackgroundColor3 = COLORS.Off, BorderSizePixel = 0, Text = label, TextColor3 = COLORS.Text, Font = Enum.Font.GothamBold, TextSize = 10 }, mossBox)
+		F.new("UICorner", { CornerRadius = UDim.new(0, 4) }, p)
+		F.uiConnect(p.Activated, function() C.MossRange = val; F.save(); F.syncVisuals(); F.hud() end)
+	end
+	presetBtn("6", 6, 188); presetBtn("12", 12, 221); presetBtn("18", 18, 254)
+
+	local track = F.new("Frame", { Position = UDim2.fromOffset(12, 42), Size = UDim2.fromOffset(264, 10), BackgroundColor3 = COLORS.Off, BorderSizePixel = 0, Active = true }, mossBox)
+	F.new("UICorner", { CornerRadius = UDim.new(1, 0) }, track)
+	local fill = F.new("Frame", { Size = UDim2.fromScale(0.2, 1), BackgroundColor3 = ORANGE, BorderSizePixel = 0 }, track)
+	F.new("UICorner", { CornerRadius = UDim.new(1, 0) }, fill)
+	local knob = F.new("TextButton", { Size = UDim2.fromOffset(18, 18), Position = UDim2.new(0.2, -9, 0.5, -9), Text = "", BackgroundColor3 = COLORS.Text, BorderSizePixel = 0 }, track)
+	F.new("UICorner", { CornerRadius = UDim.new(1, 0) }, knob)
+
+	local activeDrag
+	local function applySlider(pos)
+		local ratio = math.clamp((pos.X - track.AbsolutePosition.X) / math.max(track.AbsoluteSize.X, 1), 0, 1)
+		C.MossRange = math.clamp(math.floor((2 + ratio * 22) * 2 + 0.5) / 2, 2, 24)
+		fill.Size, knob.Position = UDim2.fromScale((C.MossRange - 2) / 22, 1), UDim2.new((C.MossRange - 2) / 22, -9, 0.5, -9)
+		S.mossSizeLbl.Text = string.format("MOSS SIZE: %.1f", C.MossRange)
+		F.save(); F.syncVisuals()
+	end
+	local function beginDrag(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then activeDrag = input; applySlider(input.Position) end
+	end
+	F.uiConnect(track.InputBegan, beginDrag); F.uiConnect(knob.InputBegan, beginDrag)
+	F.uiConnect(Input.InputChanged, function(input) if activeDrag and (input == activeDrag or input.UserInputType == Enum.UserInputType.MouseMovement) then applySlider(input.Position) end end)
+	F.uiConnect(Input.InputEnded, function(input) if activeDrag and (input == activeDrag or input.UserInputType == activeDrag.UserInputType) then activeDrag = nil end end)
+	S.labels.MossSlider = function()
+		local r = math.clamp((C.MossRange - 2) / 22, 0, 1)
+		fill.Size, knob.Position = UDim2.fromScale(r, 1), UDim2.new(r, -9, 0.5, -9)
+		S.mossSizeLbl.Text = string.format("MOSS SIZE: %.1f", C.MossRange)
+	end
+
+	btn("ReachMinus", "REACH −", 10, 214, 139, function() F.change("ReachSize", -0.2, 1, 10) end)
+	btn("ReachPlus", "REACH +", 159, 214, 139, function() F.change("ReachSize", 0.2, 1, 10) end)
+	S.statusLabel = F.new("TextLabel", { Position = UDim2.fromOffset(10, 254), Size = UDim2.fromOffset(288, 54), BackgroundTransparency = 1, Text = "Ready", TextColor3 = COLORS.Dim, Font = Enum.Font.Gotham, TextSize = 11, TextWrapped = true, TextXAlignment = Enum.TextXAlignment.Left }, body)
+
+	S.open = F.new("TextButton", { Visible = S.closed == true, Size = UDim2.fromOffset(66, 28), Position = UDim2.fromOffset(12, 112), Text = "AXION", BackgroundColor3 = COLORS.Top, TextColor3 = ORANGE, Font = Enum.Font.GothamBold, TextSize = 12, BorderSizePixel = 0 }, S.ui)
+	F.uiConnect(S.open.Activated, F.toggleUi)
+
+	local dragging, start, origin
+	F.uiConnect(header.InputBegan, function(input) if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then dragging, start, origin = input, input.Position, frame.AbsolutePosition end end)
+	F.uiConnect(Input.InputEnded, function(input) if dragging and (input == dragging or input.UserInputType == dragging.UserInputType) then dragging = nil end end)
+	F.uiConnect(Input.InputChanged, function(input)
+		if not dragging or (input ~= dragging and input.UserInputType ~= Enum.UserInputType.MouseMovement) then return end
+		local d = input.Position - start
+		frame.Position = UDim2.fromOffset(math.max(0, origin.X + d.X), math.max(0, origin.Y + d.Y))
+		S.windowPosition = frame.Position
+	end)
+	S.uiReady = true
+	F.hud()
 end
 
 function F.hud()
-    if not S.alive or not S.uiReady or not S.ui or not S.ui.Parent then
-        return
-    end
-
-    local function toggle(name, text, value)
-        local button = S.buttons[name]
-        if not button then return end
-
-        button.Text = text .. (value and " ON" or " OFF")
-        button.BackgroundColor3 = value and COLORS.On or COLORS.Off
-    end
-
-    toggle("Reach", string.format("REACH %.1f", C.ReachSize), C.Reach)
-    toggle("Preview", "PREVIEW", C.Preview)
-    toggle("Ring", "MOSS SPHERE", C.Ring)
-    toggle("Shield", "BODY SHIELD", C.Shield)
-    toggle("Moss", "MOSS [G/H]", C.Moss)
-    toggle("AutoTouch", "AUTO TOUCH", C.AutoTouch)
-    toggle("Boost", "B 120 ms", C.Mode == "QUICK")
-    toggle("Ultra", "U 300 ms", C.Mode == "PRECISE")
-    toggle("Dribble", "DRIBBLE [" .. C.DribbleKey.Name .. "]", C.Dribble)
-    toggle("Walk", "AUTO WALK", C.Walk)
-    toggle("Avoid", "AVOID", C.Avoid)
-    toggle("Juggle", "JUGGLE [5]", C.Juggle)
-    toggle("Air", "AIR HELPER", C.Air)
-
-    S.buttons.Style.Text = "MOSS " .. C.Style
-    S.buttons.Trick.Text = "TRICK " .. C.Trick
-
-    S.buttons.Finish.BackgroundColor3 =
-        S.finish and COLORS.On or COLORS.Off
-
-    S.buttons.Inspect.Text =
-        S.inspect and "CLICK A PART..." or "9 PICK PART"
-
-    S.buttons.Rebind.Text =
-        S.rebind and "PRESS A KEY..."
-        or "KEY: " .. C.DribbleKey.Name
-
-    S.reachLabel.Text = string.format("REACH %.1f (- / =)", C.ReachSize)
-
-    for _, render in pairs(S.labels) do render() end
-
-    S.fieldLabel.Text =
-        "FIELD " .. (S.field and S.field.Name or "Unknown")
-        .. (
-            S.selectedField == S.field and S.field
-            and " [PICKED]" or " [AUTO]"
-        )
-        .. " → " .. (S.goal and S.goal.Name or "no net")
-
-    S.statsLabel.Text =
-        C.Mode .. string.format(" • %.0f ms estimate", S.ping * 2000)
-        .. " • " .. (C.Walk and "AUTO WALK" or "MANUAL WALK")
-
-    local reason =
-        (
-            S.errorUntil and os.clock() < S.errorUntil
-            and S.errorMessage
-        )
-        or (C.Moss and S.mossMessage)
-        or S.message
-
-    S.statusLabel.Text = reason
-
-    S.mossHero.Text =
-        (C.Moss and "MOSS ON • H / G" or "MOSS OFF • H / G")
-        .. "\n"
-        .. (
-            C.Moss and reason
-            or "Click here or press H / G to enable"
-        )
-
-    S.mossHero.BackgroundColor3 =
-        C.Moss and COLORS.On or COLORS.Off
-
-    S.inputLabel.Text = S.inputText
-    S.inputLabel.TextColor3 =
-        (
-            S.inputWarningUntil
-            and os.clock() < S.inputWarningUntil
-        )
-        and Color3.fromRGB(255, 190, 90)
-        or COLORS.Edge
-
-    local part = S.inspectedPart
-
-    if part and part.Parent then
-        S.inspectName.Text = "NAME: " .. part.Name
-        S.inspectMeta.Text =
-            "CLASS: " .. part.ClassName .. " • FIELD: "
-            .. (S.selectedField and S.selectedField.Name or "AUTO")
-
-        local p, size = part.Position, part.Size
-
-        S.inspectPhysical.Text = string.format(
-            "POS %.1f %.1f %.1f • SIZE %.1f %.1f %.1f",
-            p.X, p.Y, p.Z, size.X, size.Y, size.Z
-        )
-
-        S.inspectPath.Text = part:GetFullName()
-            .. (
-                S.selectedGoal == S.goal and S.goal
-                and " [TARGET NET]"
-                or (S.selectedGoal and " [INSPECTED NET]" or "")
-            )
-    else
-        S.inspectName.Text = "NAME: none"
-        S.inspectMeta.Text = "CLASS / FIELD / GOAL: --"
-        S.inspectPhysical.Text = "POS / SIZE: --"
-        S.inspectPath.Text =
-            "Press 9, then click a world part. Press 8 to clear."
-    end
+	if not S.alive or not S.uiReady or not S.ui or not S.ui.Parent then return end
+	local function toggle(name, txt, val)
+		local b = S.buttons[name]
+		if b then b.Text, b.BackgroundColor3 = txt .. (val and " ON" or " OFF"), val and COLORS.On or COLORS.Off end
+	end
+	toggle("Reach", string.format("REACH %.1f", C.ReachSize), C.Reach)
+	toggle("GoalieHB", "GK BOT [G]", C.GoalieHB)
+	toggle("GroundOnly", "GROUND ONLY", C.GroundOnly)
+	toggle("Shield", "SHIELD", C.Shield)
+	toggle("Dribble", "DRIBBLE+WALK", C.Dribble)
+	for _, fn in pairs(S.labels) do fn() end
+	S.mossHero.Text = C.Moss and ("MOSS ON • " .. S.message) or "MOSS OFF • H"
+	S.mossHero.BackgroundColor3 = C.Moss and ORANGE or COLORS.Off
+	S.statusLabel.Text = string.format("%s F%s→%s | %s", S.ownTeam or "?", S.field and S.field.Name or "?", S.goal and S.goal.Name or "?", S.message)
+	if S.bindStatus then
+		S.bindStatus.Text = table.concat({
+			string.format("Moss [H]: %s", C.Moss and "ON" or "OFF"),
+			string.format("GK Bot [G]: %s", C.GoalieHB and (S.goalieSaving and "SAVE!" or "ON") or "OFF"),
+			string.format("Reach [±]: %s (%.1f)", C.Reach and "ON" or "OFF", C.ReachSize),
+			string.format("Dribble [%s]: %s", C.DribbleKey.Name, C.Dribble and "ON" or "OFF"),
+			"Stopper [T]: READY",
+		}, "\n")
+	end
 end
 
-S.sphere = F.new("SphereHandleAdornment", {
-    Name = "AXION_MossBodySphere",
-    Radius = C.MossRange,
-    Color3 = Color3.fromRGB(255, 166, 80),
-    Transparency = 0.95,
-    AlwaysOnTop = false,
-}, World.Terrain)
-
-S.preview = F.new("SphereHandleAdornment", {
-    Name = "AXION_ReachPreview",
-    Radius = C.ReachSize * 0.5,
-    Color3 = Color3.fromRGB(40, 205, 225),
-    Transparency = 0.85,
-    AlwaysOnTop = false,
-}, World.Terrain)
-
-S.outline = F.new("SelectionBox", {
-    Name = "AXION_SelectedPart",
-    Color3 = Color3.fromRGB(55, 225, 255),
-    LineThickness = 0.035,
-    SurfaceTransparency = 1,
-}, World.Terrain)
-
-S.ring = {}
-
-for i = 1, 16 do
-    S.ring[i] = F.new("Part", {
-        Name = "AXION_MossCircle",
-        Anchored = true,
-        CanCollide = false,
-        CanTouch = false,
-        CanQuery = false,
-        CastShadow = false,
-        Material = Enum.Material.Neon,
-        Color = Color3.fromRGB(255, 166, 80),
-        Transparency = 1,
-        Size = Vector3.new(0.08, 0.06, 1),
-    }, World.Terrain)
-end
-
-function F.updateRing()
-    local visible = C.Ring and S.root and S.humanoid
-        and S.humanoid.Health > 0
-
-    if not visible then
-        for _, part in ipairs(S.ring) do part.Transparency = 1 end
-        return
-    end
-
-    local origin = S.root.Position - Vector3.new(
-        0, S.humanoid.HipHeight + S.root.Size.Y * 0.5 - 0.1, 0
-    )
-
-    for i, part in ipairs(S.ring) do
-        local angle = (i - 0.5) * math.pi * 2 / #S.ring
-
-        local p = origin + Vector3.new(
-            math.cos(angle) * C.MossRange,
-            0,
-            math.sin(angle) * C.MossRange
-        )
-
-        part.Size = Vector3.new(
-            0.08, 0.06,
-            2 * C.MossRange * math.sin(math.pi / #S.ring) + 0.03
-        )
-
-        part.CFrame = CFrame.lookAt(
-            p, p + Vector3.new(-math.sin(angle), 0, math.cos(angle))
-        )
-
-        part.Color = S.sphere.Color3
-        part.Transparency = C.Moss and 0.25 or 0.65
-    end
-end
+S.mossCircle = F.new("Part", { Name = "AXION_MossCircle", Shape = Enum.PartType.Cylinder, Anchored = true, CanCollide = false, CanQuery = false, CanTouch = false, CastShadow = false, Material = Enum.Material.Neon, Color = ORANGE, Transparency = 1, Size = Vector3.new(0.14, C.MossRange * 2, C.MossRange * 2) }, World.Terrain)
+S.mossRing = F.new("CylinderHandleAdornment", { Name = "AXION_MossRing", Color3 = ORANGE, Transparency = 0.65, Height = 0.12, Radius = C.MossRange, InnerRadius = math.max(C.MossRange - 0.35, 0.2), AlwaysOnTop = false, Visible = false }, World.Terrain)
+S.sphere = F.new("SphereHandleAdornment", { Name = "AXION_MossSphere", Radius = C.MossRange, Color3 = ORANGE, Transparency = 0.98, AlwaysOnTop = false }, World.Terrain)
+S.preview = F.new("BoxHandleAdornment", { Name = "AXION_OrangeBox", Size = Vector3.new(C.ReachSize, C.ReachSize, C.ReachSize), Color3 = ORANGE, Transparency = 0.96, AlwaysOnTop = false }, World.Terrain)
+S.ballBox = F.new("SelectionBox", { Name = "AXION_BallHitbox", Color3 = ORANGE, LineThickness = 0.04, SurfaceTransparency = 0.85, SurfaceColor3 = ORANGE }, World.Terrain)
+S.goalieBox = F.new("BoxHandleAdornment", { Name = "AXION_GoalieHB", Color3 = BLUE, Transparency = 0.96, AlwaysOnTop = false, Visible = false }, World.Terrain)
 
 F.connect(Input.InputBegan, function(input, processed)
-    if not S.alive then return end
-
-    local key = input.KeyCode
-    S.focused = true
-
-    if input.UserInputType == Enum.UserInputType.Keyboard
-        and (key == Enum.KeyCode.G or key == Enum.KeyCode.H) then
-        F.mossKey(key, true)
-        return
-    end
-
-    if key == Enum.KeyCode.LeftShift
-        or key == Enum.KeyCode.RightShift then
-        S.inputText = "SHIFT RECEIVED • press H / G for Moss"
-        F.hud()
-    end
-
-    if Input:GetFocusedTextBox() then return end
-
-    if input.UserInputType == Enum.UserInputType.MouseButton1
-        and S.inspect then
-
-        if processed then return end
-
-        S.inspect = false
-        local part = player:GetMouse().Target
-        S.inspectedPart = part
-
-        if part and S.fields then
-            for _, field in ipairs(S.fields:GetChildren()) do
-                if part:IsDescendantOf(field) then
-                    S.selectedField, S.selectedGoal = field, nil
-                    local home, away = F.goals(field)
-
-                    for _, role in ipairs({"Home", "Away"}) do
-                        local goal = role == "Home" and home or away
-
-                        if goal and (
-                            part == goal
-                            or (
-                                goal.Parent
-                                and part:IsDescendantOf(goal.Parent)
-                                and goal.Parent.Name ~= "Goals"
-                            )
-                        ) then
-                            S.selectedGoal = goal
-                            break
-                        end
-                    end
-
-                    S.nextWorld = 0
-                    F.message("Field selected: " .. field.Name)
-                    return
-                end
-            end
-        end
-
-        F.message("No field selected; automatic selection remains active")
-        return
-    end
-
-    if processed then return end
-
-    if S.rebind
-        and input.UserInputType == Enum.UserInputType.Keyboard then
-
-        S.rebind = false
-
-        local reserved = {
-            G = true, H = true, K = true,
-            B = true, U = true, N = true,
-            Five = true, KeypadFive = true,
-            Nine = true, Eight = true,
-            KeypadNine = true, KeypadEight = true,
-            Minus = true, Equals = true,
-            KeypadMinus = true, KeypadPlus = true,
-            Unknown = true, Escape = true,
-            W = true, A = true, S = true, D = true,
-            Up = true, Down = true, Left = true, Right = true,
-            Space = true,
-        }
-
-        if not reserved[key.Name] then
-            C.DribbleKey = key
-            F.save()
-            F.message("Dribble key: " .. key.Name)
-        else
-            F.message("Key is reserved; dribble key unchanged")
-        end
-
-        F.hud()
-        return
-    end
-
-    if input.UserInputType == Enum.UserInputType.MouseButton1
-        or key == Enum.KeyCode.ButtonR2 then
-        S.manualDown = true
-        F.stop()
-        return
-    end
-
-    if key == C.DribbleKey then
-        F.toggleDribble()
-    elseif key == Enum.KeyCode.K then
-        F.toggleUi()
-    elseif key == Enum.KeyCode.B then
-        C.Mode = C.Mode == "QUICK" and "SMART" or "QUICK"
-    elseif key == Enum.KeyCode.U then
-        C.Mode = C.Mode == "PRECISE" and "SMART" or "PRECISE"
-    elseif key == Enum.KeyCode.N then
-        F.startFinish()
-    elseif key == Enum.KeyCode.Five
-        or key == Enum.KeyCode.KeypadFive then
-        C.Juggle = not C.Juggle
-        if C.Juggle then C.Dribble = true end
-    elseif key == Enum.KeyCode.Nine
-        or key == Enum.KeyCode.KeypadNine then
-        F.armInspector()
-    elseif key == Enum.KeyCode.Eight
-        or key == Enum.KeyCode.KeypadEight then
-        F.clearInspection()
-    elseif key == Enum.KeyCode.Minus
-        or key == Enum.KeyCode.KeypadMinus then
-        F.change("ReachSize", -0.2, 1, 10)
-    elseif key == Enum.KeyCode.Equals
-        or key == Enum.KeyCode.KeypadPlus then
-        F.change("ReachSize", 0.2, 1, 10)
-    end
+	if not S.alive then return end
+	local k = input.KeyCode
+	if input.UserInputType == Enum.UserInputType.Keyboard and k == Enum.KeyCode.H and not S.mossKeys[k] then
+		S.mossKeys[k] = true
+		if not Input:GetFocusedTextBox() then F.toggleMoss() end
+		return
+	end
+	if Input:GetFocusedTextBox() then return end
+	if k == Enum.KeyCode.G and not S.goalieKeys[k] then S.goalieKeys[k] = true; F.toggleGoalieHB(); return end
+	if k == Enum.KeyCode.T then F.ballStopper(os.clock()); F.hud(); return end
+	if processed then return end
+	if input.UserInputType == Enum.UserInputType.MouseButton1 then S.manualDown = true; return end
+	if k == C.DribbleKey then F.toggleDribble()
+	elseif k == Enum.KeyCode.K then F.toggleUi()
+	elseif k == Enum.KeyCode.Minus or k == Enum.KeyCode.KeypadMinus then F.change("ReachSize", -0.2, 1, 10)
+	elseif k == Enum.KeyCode.Equals or k == Enum.KeyCode.KeypadPlus then F.change("ReachSize", 0.2, 1, 10)
+	end
 end)
 
 F.connect(Input.InputEnded, function(input)
-    F.mossKey(input.KeyCode, false)
-
-    if input.UserInputType == Enum.UserInputType.MouseButton1
-        or input.KeyCode == Enum.KeyCode.ButtonR2 then
-        S.manualDown = false
-        S.manualUntil = os.clock() + 0.22
-    end
-end)
-
-F.connect(Input.TouchMoved, function(input)
-    local camera = World.CurrentCamera
-
-    if input.Position.X
-        < (camera and camera.ViewportSize.X or 1000) * 0.38 then
-        S.touchAt = os.clock()
-    end
-end)
-
-F.connect(player.CharacterRemoving, function(character)
-    if character == S.character then
-        S.removing = character
-        F.pause("Resetting: automatic modes OFF")
-    end
-end)
-
-F.connect(player.CharacterAdded, function()
-    F.character()
-    S.nextWorld, S.nextBalls = 0, 0
-end)
-
-F.connect(Input.WindowFocusReleased, function()
-    S.focused = false
-    S.manualDown = false
-    S.mossKeys = {}
-    F.stop(true)
-end)
-
-F.connect(Input.WindowFocused, function()
-    S.focused = true
-end)
-
-F.connect(World.ChildAdded, function(child)
-    if child.Name == "Footballs" or child.Name == "Stadium" then
-        S.nextBalls, S.nextWorld = 0, 0
-    end
+	S.mossKeys[input.KeyCode], S.goalieKeys[input.KeyCode] = nil, nil
+	if input.UserInputType == Enum.UserInputType.MouseButton1 then S.manualDown, S.manualUntil = false, 0 end
 end)
 
 F.connect(Run.Heartbeat, function(dt)
-    if not S.alive then return end
-
-    local now = os.clock()
-    F.character()
-
-    local gui = player:FindFirstChild("PlayerGui")
-
-    if gui and (not S.ui or S.ui.Parent ~= gui) then
-        F.mountUI()
-    end
-
-    if S.ui then S.ui.Enabled = true end
-
-    F.blocked()
-
-    if now >= S.nextBalls then
-        F.syncBalls()
-        S.nextBalls = now + 0.12
-    end
-
-    if now >= S.nextWorld then
-        F.world()
-        S.nextWorld = now + (C.Moss and 0.25 or 0.5)
-    end
-
-    if now >= S.nextEnemies then
-        F.enemies(now)
-        S.nextEnemies = now + 0.08
-    end
-
-    if now >= S.nextPing then
-        F.latency()
-        S.nextPing = now + 0.5
-    end
-
-    F.observe(now)
-
-    local reserved = F.moss(now)
-    S.mossMessage = C.Moss and S.message or nil
-
-    F.autoTouch(now)
-
-    if not reserved and now >= S.nextControl then
-        local elapsed = S.lastControl and now - S.lastControl or dt
-        F.control(now, math.clamp(elapsed, 0.002, 0.12))
-        S.lastControl = now
-        S.nextControl = now + 0.03
-    end
-
-    if now >= S.nextHud then
-        S.sphere.Adornee = S.root
-        S.sphere.Radius = C.MossRange
-        S.sphere.Visible = C.Ring and S.root ~= nil
-
-        S.sphere.Color3 = C.Moss
-            and Color3.fromRGB(70, 245, 150)
-            or Color3.fromRGB(255, 166, 80)
-
-        S.sphere.Transparency = C.Moss and 0.90 or 0.96
-
-        F.updateRing()
-
-        S.outline.Adornee = S.inspectedPart
-            and S.inspectedPart.Parent
-            and S.inspectedPart or nil
-
-        S.preview.Adornee = S.ball
-        S.preview.Radius = C.ReachSize * 0.5
-        S.preview.Visible = C.Preview and S.ball ~= nil
-
-        F.hud()
-        S.nextHud = now + 0.15
-    end
+	if not S.alive then return end
+	local now = os.clock()
+	local cdt = math.clamp(dt, 0.002, 0.12)
+	F.character()
+	local gui = player:FindFirstChild("PlayerGui")
+	if gui and (not S.ui or S.ui.Parent ~= gui) then F.mountUI() end
+	if now >= S.nextBalls then F.syncBalls(); S.nextBalls = now + 0.06 end
+	if now >= S.nextWorld then F.world(); S.nextWorld = now + 0.30 end
+	if now >= S.nextEnemies then F.enemies(now); S.nextEnemies = now + 0.08 end
+	if now >= S.nextPing then F.latency(); S.nextPing = now + 0.5 end
+	F.moss(now)
+	F.updateGoalieHB(cdt)
+	if now >= S.nextControl then F.control(now, cdt); S.nextControl = now + 0.02 end
+	if now >= S.nextHud then F.syncVisuals(); F.hud(); S.nextHud = now + 0.08 end
 end)
 
-local renderName = "AXION_Classic_Walk"
-
-for _, name in ipairs({
-    "AXION_Standalone_Control",
-    "AXION_Advanced_Control",
-    "AXION_SmartTouch_Walk",
-    renderName,
-}) do
-    pcall(function()
-        Run:UnbindFromRenderStep(name)
-    end)
-end
-
-Run:BindToRenderStep(
-    renderName,
-    Enum.RenderPriority.Character.Value + 1,
-    function()
-        if not S.alive then return end
-
-        if player.Character ~= S.character or F.blocked() then
-            F.stop(true)
-            return
-        end
-
-        if C.Dribble and C.Walk and S.driving
-            and not S.manualDown and not F.manualMove() then
-            S.humanoid:Move(S.drive, false)
-        end
-    end
-)
-
 function F.cleanup()
-    if not S.alive then return end
-
-    F.stop(true)
-    S.alive, C.Moss, C.Dribble = false, false, false
-    S.generation += 1
-
-    pcall(function()
-        Run:UnbindFromRenderStep(renderName)
-    end)
-
-    for _, connection in ipairs(S.connections) do
-        connection:Disconnect()
-    end
-
-    for ball, record in pairs(S.balls) do
-        F.restore(ball, record)
-    end
-
-    for _, connection in ipairs(S.uiConnections) do
-        connection:Disconnect()
-    end
-
-    if S.ui then S.ui:Destroy() end
-
-    S.sphere:Destroy()
-    S.preview:Destroy()
-    S.outline:Destroy()
-
-    for _, part in ipairs(S.ring) do
-        part:Destroy()
-    end
-
-    if S.contextActions then
-        pcall(function()
-            S.contextActions:UnbindAction("AXION_MossFixV2")
-        end)
-    end
-
-    F.save()
-
-    if env.AXION_SMART_TOUCH_CLEANUP == F.cleanup then
-        env.AXION_SMART_TOUCH_CLEANUP = nil
-    end
+	if not S.alive then return end
+	S.alive = false
+	F.stop(true)
+	F.restoreGoalieHB()
+	if S.activeChargeTrack then pcall(function() S.activeChargeTrack:Stop(0.05) end) end
+	if S.scoredConn then pcall(function() S.scoredConn:Disconnect() end) end
+	if S.scoredRemoteFunc then pcall(function() S.scoredRemoteFunc.OnClientInvoke = nil end) end
+	for _, c in ipairs(S.connections) do c:Disconnect() end
+	for b, rec in pairs(S.balls) do F.restore(b, rec) end
+	for _, c in ipairs(S.uiConnections) do c:Disconnect() end
+	for _, inst in ipairs({ S.ui, S.mossCircle, S.mossRing, S.goalieBox, S.sphere, S.preview, S.ballBox }) do
+		if inst then pcall(function() inst:Destroy() end) end
+	end
+	pcall(function() ContextAction:UnbindAction("AXION_MossFixV2") end)
+	F.save()
+	if env.AXION_SMART_TOUCH_CLEANUP == F.cleanup then env.AXION_SMART_TOUCH_CLEANUP = nil end
 end
 
 env.AXION_SMART_TOUCH_CLEANUP = F.cleanup
+F.character(); F.bindScoredRemote(); F.syncBalls(); F.world(); F.mountUI(); F.syncVisuals(); F.hud()
 
-if RaycastParams then
-    S.rays = RaycastParams.new()
-    S.rays.FilterType = Enum.RaycastFilterType.Exclude
-    S.rays.RespectCanCollide = true
-end
-
-F.character()
-F.syncBalls()
-F.world()
-F.mountUI()
-F.hud()
-
--- Both input routes share one physical-key latch.
 pcall(function()
-    local actions = game:GetService("ContextActionService")
-
-    actions:UnbindAction("AXION_MossFixV2")
-
-    actions:BindActionAtPriority(
-        "AXION_MossFixV2",
-        function(_, inputState, input)
-            if not S.alive or not input then
-                return Enum.ContextActionResult.Pass
-            end
-
-            if inputState == Enum.UserInputState.Begin then
-                F.mossKey(input.KeyCode, true)
-            elseif inputState == Enum.UserInputState.End
-                or inputState == Enum.UserInputState.Cancel then
-                F.mossKey(input.KeyCode, false)
-            end
-
-            return Enum.ContextActionResult.Pass
-        end,
-        false,
-        Enum.ContextActionPriority.High.Value + 1,
-        Enum.KeyCode.G,
-        Enum.KeyCode.H
-    )
-
-    S.contextActions = actions
+	ContextAction:UnbindAction("AXION_MossFixV2")
+	ContextAction:BindActionAtPriority("AXION_MossFixV2", function(_, state, input)
+		if not S.alive or not input then return Enum.ContextActionResult.Pass end
+		if state == Enum.UserInputState.Begin and input.KeyCode == Enum.KeyCode.H and not S.mossKeys[Enum.KeyCode.H] then
+			S.mossKeys[Enum.KeyCode.H] = true
+			if not Input:GetFocusedTextBox() then F.toggleMoss() end
+		elseif state == Enum.UserInputState.End or state == Enum.UserInputState.Cancel then
+			S.mossKeys[input.KeyCode] = nil
+		end
+		return Enum.ContextActionResult.Pass
+	end, false, Enum.ContextActionPriority.High.Value + 1, Enum.KeyCode.H)
 end)
